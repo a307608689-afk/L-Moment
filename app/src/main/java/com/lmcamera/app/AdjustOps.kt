@@ -36,6 +36,9 @@ object AdjustOps {
      *
      * 全部为中性时**原样返回入参**（调用方据此判断是否需要 recycle），
      * 非中性时返回新位图或就地修改入参，调用方按 [isNeutral] 决定拷贝策略。
+     *
+     * 黑白/颗粒/暗角是原地写像素：入参若为不可变位图（BitmapFactory 默认解码），
+     * 内部会先转成可变副本再处理（返回新对象，原入参仍由调用方按契约回收）。
      */
     fun applyExtras(
         src: Bitmap,
@@ -47,6 +50,19 @@ object AdjustOps {
         var out = src
         if (e.temp != 0 || e.tint != 0) {
             out = whiteBalance(out, e.temp, e.tint)
+        }
+        // 真机崩溃（v1.6.0）：导出链七档曲线全 0 时 ToneCurve 原样返回 jpeg 解码位图
+        // （ImageUtils.fromJpeg 未开 inMutable → 不可变），MadridShader.setPixels 直接抛
+        // IllegalStateException。这里统一兜住：原地写之前不可变就转可变。
+        if ((e.mono > 0 || e.grain > 0 || e.vignette > 0) && !out.isMutable) {
+            val copy = try {
+                out.copy(Bitmap.Config.ARGB_8888, true)
+            } catch (t: Throwable) {
+                null
+            }
+            if (copy == null) return out
+            if (out !== src) out.recycle()   // 白平衡产物（理论不会不可变），回收中间件
+            out = copy
         }
         if (e.mono > 0) {
             monoBlend(out, e.mono)

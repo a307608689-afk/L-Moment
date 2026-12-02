@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -27,6 +28,11 @@ import java.io.File
  */
 class SettingsActivity : AppCompatActivity() {
 
+    private lateinit var rowDarkMode: LinearLayout
+    private lateinit var txtDarkModeValue: TextView
+    private lateinit var rowThemeColor: LinearLayout
+    private lateinit var txtThemeColorValue: TextView
+    private lateinit var rowOnboarding: LinearLayout
     private lateinit var rowDefault: LinearLayout
     private lateinit var txtDefaultValue: TextView
     private lateinit var rowBackup: LinearLayout
@@ -58,6 +64,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var rowPseudoLinear: LinearLayout
     private lateinit var txtPseudoLinearValue: TextView
     private lateinit var txtPseudoLinearHint: TextView
+    private lateinit var rowRawGpsFill: LinearLayout
+    private lateinit var txtRawGpsFillValue: TextView
+    private lateinit var txtRawGpsFillHint: TextView
     private lateinit var rowGpu: LinearLayout
     private lateinit var txtGpuValue: TextView
     private lateinit var txtGpuHint: TextView
@@ -98,14 +107,19 @@ class SettingsActivity : AppCompatActivity() {
 
     private var currentPage = SettingPage.HUB
 
+    /** 上次 onResume 的深浅色解析（B2）：设置外系统切换后回来重刷皮肤 */
+    private var seenDark: Boolean? = null
+
     /**
      * RAW 解码亮度档位（id, 标题, 副标题）。id 与 [SettingsStore.rawThrLevel] 的存储值一一对应。
-     * 三档离散而非滑杆：解码档位一变就要重新解码，连续调节没有交互预算。
+     * 四档离散而非滑杆：解码档位一变就要重新解码，连续调节没有交互预算。
+     * 「智能」（4）放最后，保持 0/1/2 原有位置不变（避免老用户切档时误点）。
      */
     private val rawLevels = listOf(
         Triple("0", "标准", "追求质感偏暗"),
         Triple("1", "提亮", "白天更准"),
-        Triple("2", "强力提亮", "夜景或偏亮")
+        Triple("2", "强力提亮", "夜景或偏亮"),
+        Triple(RawToneMap.SMART_LEVEL.toString(), "智能", "按每张自动")
     )
 
     private val ui = Handler(Looper.getMainLooper())
@@ -122,11 +136,16 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FormFactor.applyOrientation(this) // 手机/折叠态锁竖屏，平板与折叠展开自由
         CustomStyleStore.init(this)      // 「我的」分类的副标题要读自定义数量
         setContentView(R.layout.activity_settings)
-        // 平板/折叠宽屏档：页面栈（hub+五分页）整列限宽 520dp 居中，行样式不动
-        DialogWidth.clampColumn(findViewById(R.id.settingsPages))
+        // 对齐 Inkvol 设置首页：宽屏档不限宽居中（卡片全宽，左右 16dp 边距），不再 clamp 520dp
         applyImmersiveBars()
+        rowDarkMode = findViewById(R.id.rowDarkMode)
+        txtDarkModeValue = findViewById(R.id.txtDarkModeValue)
+        rowThemeColor = findViewById(R.id.rowThemeColor)
+        txtThemeColorValue = findViewById(R.id.txtThemeColorValue)
+        rowOnboarding = findViewById(R.id.rowOnboarding)
         rowDefault = findViewById(R.id.rowDefault)
         txtDefaultValue = findViewById(R.id.txtDefaultValue)
         rowBackup = findViewById(R.id.rowBackup)
@@ -158,6 +177,9 @@ class SettingsActivity : AppCompatActivity() {
         rowPseudoLinear = findViewById(R.id.rowPseudoLinear)
         txtPseudoLinearValue = findViewById(R.id.txtPseudoLinearValue)
         txtPseudoLinearHint = findViewById(R.id.txtPseudoLinearHint)
+        rowRawGpsFill = findViewById(R.id.rowRawGpsFill)
+        txtRawGpsFillValue = findViewById(R.id.txtRawGpsFillValue)
+        txtRawGpsFillHint = findViewById(R.id.txtRawGpsFillHint)
         rowGpu = findViewById(R.id.rowGpu)
         txtGpuValue = findViewById(R.id.txtGpuValue)
         txtGpuHint = findViewById(R.id.txtGpuHint)
@@ -192,6 +214,9 @@ class SettingsActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = goBack()
         })
+        rowDarkMode.setOnClickListener { showDarkModePicker() }
+        rowThemeColor.setOnClickListener { showThemeColorPicker() }
+        rowOnboarding.setOnClickListener { replayOnboarding() }
         rowDefault.setOnClickListener { showDefaultPicker() }
         rowRaw.setOnClickListener { showRawPicker() }
         rowFullRes.setOnClickListener { showFullResPicker() }
@@ -201,6 +226,7 @@ class SettingsActivity : AppCompatActivity() {
         rowExportName.setOnClickListener { showExportNamePicker() }
         rowDeviceInfo.setOnClickListener { showDeviceInfoPicker() }
         rowPseudoLinear.setOnClickListener { showPseudoLinearPicker() }
+        rowRawGpsFill.setOnClickListener { showRawGpsFillPicker() }
         rowGpu.setOnClickListener { showGpuPicker() }
         rowHdrBoost.setOnClickListener { showHdrBoostPicker() }
         rowBackup.setOnClickListener { startBackup() }
@@ -218,11 +244,15 @@ class SettingsActivity : AppCompatActivity() {
         renderExportName()
         renderDeviceInfo()
         renderPseudoLinear()
+        renderRawGpsFill()
         renderGpu()
         renderHdrBoost()
         renderPinnedCross()
         renderBackupSummary()
         renderHub()
+        renderDarkMode()
+        renderThemeColor()
+        applyGlassSkin()
         // 旋转/重建后回到原三级页（否则一转屏就跳回首屏）
         savedInstanceState?.getString(KEY_PAGE)?.let { name ->
             SettingPage.values().firstOrNull { it.name == name }
@@ -238,6 +268,11 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 深浅色档位变化（B2）：设置外系统切换后回来重刷皮肤
+        val darkNow = LmTheme.isDark(this)
+        val themeChanged = seenDark != null && seenDark != darkNow
+        seenDark = darkNow
+        if (themeChanged) applyGlassSkin()
         // 设置页外的操作（AI 面板换服务 / 备份导入）结束后回来刷新摘要
         if (this::aiServiceBox.isInitialized) aiAdmin?.render()
         if (this::txtNavDisplay.isInitialized) renderHub()
@@ -270,7 +305,9 @@ class SettingsActivity : AppCompatActivity() {
         val forward = page != SettingPage.HUB
         val dx = 24 * resources.displayMetrics.density
         currentPage = page
+        // Inkvol 口径：一级首页无顶栏标题（大标题块承担），二级页顶栏显示组名
         txtTitle.text = page.title
+        txtTitle.visibility = if (page == SettingPage.HUB) View.GONE else View.VISIBLE
         from.visibility = View.GONE
         from.alpha = 1f
         from.translationX = 0f
@@ -323,6 +360,204 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun onOff(on: Boolean) = if (on) "开" else "关"
 
+    // ---- 深色模式三档（B0/B2）----
+
+    private fun renderDarkMode() {
+        txtDarkModeValue.text = when (LmTheme.darkModePref(this)) {
+            LmTheme.MODE_ON -> "深色"
+            LmTheme.MODE_OFF -> "浅色"
+            else -> "跟随系统"
+        }
+    }
+
+    private fun showDarkModePicker() {
+        CategoryPopup.show(
+            anchor = rowDarkMode,
+            items = listOf(
+                CategoryPopup.Item(LmTheme.MODE_SYSTEM, "跟随系统", "系统深色即深色"),
+                CategoryPopup.Item(LmTheme.MODE_ON, "深色", "手动固定深色界面"),
+                CategoryPopup.Item(LmTheme.MODE_OFF, "浅色", "手动固定浅色界面")
+            ),
+            selectedId = LmTheme.darkModePref(this),
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
+        ) { item ->
+            LmTheme.setDarkModePref(this, item.id)
+            renderDarkMode()
+            applyGlassSkin()   // 本页立即生效；主界面在 onResume 检测变化重建
+        }
+    }
+
+    // ---- 主题色档（8 档预设，徕卡红默认）----
+
+    private fun renderThemeColor() {
+        val id = LmTheme.themeColorPref(this)
+        txtThemeColorValue.text =
+            LmTheme.THEME_PRESETS.firstOrNull { it.id == id }?.label ?: "徕卡红"
+    }
+
+    private fun showThemeColorPicker() {
+        CategoryPopup.show(
+            anchor = rowThemeColor,
+            items = CategoryPopup.colorItems(this),
+            selectedId = LmTheme.themeColorPref(this),
+            alignEnd = true   // 与深色模式弹层同口径：右缘对齐触发行右端
+        ) { item ->
+            LmTheme.setThemeColorPref(this, item.id)
+            renderThemeColor()
+            applyGlassSkin()   // 本页立即生效；主界面在 onResume 检测变化重建
+        }
+    }
+
+    /** 新手指引重看：重置两个一次性标记，下次启动重新播放显影仪式（[OnboardingOverlay]） */
+    private fun replayOnboarding() {
+        SettingsStore.markOnboardingShown(this, false)
+        SettingsStore.markDisclaimerShown(this, false)
+        android.widget.Toast.makeText(
+            this, "已重置，下次启动将重新播放新手指引", android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    // ---- 玻璃皮肤（B2）：全页行卡玻璃化 + 文字接 token，深浅两档实时 ----
+
+    /**
+     * 遍历六个页面统一刷皮肤：
+     * - 可点击 LinearLayout 行 → 玻璃行卡（渐变实底+描边）+ 按压缩放（规范 §1 路线 2，替代旧 ripple）
+     * - 文字按 id 语义取色：含 Value、Nav → 次级；含 Hint → 三级；无 id（说明小字）→ 三级；其余 → 主级
+     */
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** Inkvol 分组卡（一级 hub）：圆角 20dp + surfaceContainerLow 底 + 1dp outlineVariant + 圆角 ripple */
+    private fun inkvolGroupCard(): android.graphics.drawable.Drawable {
+        val r = dp(20).toFloat()
+        val bg = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = r
+            setColor(LmTheme.settingsCard(this@SettingsActivity))
+            setStroke(dp(1), LmTheme.settingsCardOutline(this@SettingsActivity))
+        }
+        val mask = android.graphics.drawable.GradientDrawable().apply { cornerRadius = r }
+        return android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x1F141414), bg, mask
+        )
+    }
+
+    /** Inkvol 设置行卡（二级页）：圆角 14dp，其余同分组卡 */
+    private fun inkvolRowCard(): android.graphics.drawable.Drawable {
+        val r = dp(14).toFloat()
+        val bg = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = r
+            setColor(LmTheme.settingsCard(this@SettingsActivity))
+            setStroke(dp(1), LmTheme.settingsCardOutline(this@SettingsActivity))
+        }
+        val mask = android.graphics.drawable.GradientDrawable().apply { cornerRadius = r }
+        return android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x1F141414), bg, mask
+        )
+    }
+
+    /**
+     * 设置页换肤（严格对齐 Inkvol 设置 UI 规格）：
+     * - 页底 = settingsBg；行卡 = Surface 卡（surfaceContainerLow + 1dp 描边 + 圆角 ripple），
+     *   **不用玻璃行卡**（Inkvol 设置页行卡非玻璃）；
+     * - hub 分组卡：标题 15sp SemiBold / 摘要 13sp onSurfaceVariant / 「N 项设置」11sp primary；
+     * - 二级行卡：标题 15sp onSurface / 值 12sp primary / hint 13sp onSurfaceVariant；
+     * - 顶栏标题/返回钮接 token；深浅两档实时。
+     */
+    private fun applyGlassSkin() {
+        findViewById<View>(R.id.settingsRoot)?.setBackgroundColor(LmTheme.settingsBg(this))
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(LmTheme.settingsBg(this)))
+        applyImmersiveBars()
+        findViewById<TextView>(R.id.btnBack)?.setTextColor(LmTheme.settingsTitle(this))
+        findViewById<TextView>(R.id.txtTitle)?.apply {
+            setTextColor(LmTheme.settingsTitle(this@SettingsActivity))
+            text = currentPage.title
+            // 一级首页不显示顶栏标题（Inkvol 口径：大标题块承担），二级页显示组名
+            visibility = if (currentPage == SettingPage.HUB) View.GONE else View.VISIBLE
+        }
+        fun idName(v: View): String = try {
+            resources.getResourceEntryName(v.id)
+        } catch (t: Throwable) {
+            ""
+        }
+
+        // ---- 一级 hub：分组卡（垂直三行） ----
+        val hubRows = listOf(
+            findViewById<LinearLayout>(R.id.rowNavDisplay),
+            findViewById<LinearLayout>(R.id.rowNavQuality),
+            findViewById<LinearLayout>(R.id.rowNavExport),
+            findViewById<LinearLayout>(R.id.rowNavAi),
+            findViewById<LinearLayout>(R.id.rowNavColors),
+        )
+        hubRows.forEach { row ->
+            row?.background = inkvolGroupCard()
+            // 卡间距对齐 Inkvol（视觉 16dp）
+            (row?.layoutParams as? LinearLayout.LayoutParams)?.let {
+                it.topMargin = dp(16)
+                row.layoutParams = it
+            }
+            (0 until row.childCount).forEach { i ->
+                val child = row.getChildAt(i)
+                if (child is TextView) {
+                    val label = child.text?.toString().orEmpty()
+                    when {
+                        // 摘要副标题（txtNavXxx）：13sp onSurfaceVariant
+                        idName(child).startsWith("txtNav") -> {
+                            child.setTextColor(LmTheme.settingsSub(this))
+                            child.textSize = 13f
+                        }
+                        // 「N 项设置」小字：11sp 红（Inkvol 口径，徕卡红分档）
+                        label.contains("项设置") -> {
+                            child.setTextColor(LmTheme.primaryOn(this))
+                            child.textSize = 11f
+                        }
+                        // 组标题（无 id）：15sp SemiBold onSurface —— 之前误染成蓝色小字
+                        else -> {
+                            child.setTextColor(LmTheme.settingsTitle(this))
+                            child.textSize = 15f
+                            child.setTypeface(child.typeface, android.graphics.Typeface.BOLD)
+                        }
+                    }
+                }
+            }
+        }
+        findViewById<TextView>(R.id.txtHubTitle)?.setTextColor(LmTheme.settingsTitle(this))
+        findViewById<TextView>(R.id.txtHubSubtitle)?.setTextColor(LmTheme.settingsSub(this))
+
+        // ---- 二级页：行卡（可点 LinearLayout → 14dp 卡；文字按语义取色） ----
+        fun walk(v: View) {
+            when {
+                v is LinearLayout && v.isClickable -> {
+                    v.background = inkvolRowCard()
+                    v.setPadding(dp(16), dp(14), dp(16), dp(14))
+                }
+                v is TextView -> {
+                    val name = idName(v)
+                    when {
+                        name.contains("Hint") -> {
+                            v.setTextColor(LmTheme.settingsSub(this)); v.textSize = 13f
+                        }
+                        // 行值文字（用户定稿：克制方案 → 灰色；红色只留「N 项设置」与选中项）
+                        name.contains("Value") -> {
+                            v.setTextColor(LmTheme.settingsSub(this)); v.textSize = 12f
+                        }
+                        name.contains("Nav") || name.contains("Summary") -> {
+                            v.setTextColor(LmTheme.settingsSub(this)); v.textSize = 13f
+                        }
+                        v.id == View.NO_ID -> {
+                            v.setTextColor(LmTheme.settingsSub(this))
+                        }
+                        else -> {
+                            v.setTextColor(LmTheme.settingsTitle(this)); v.textSize = 15f
+                        }
+                    }
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        listOf(pageDisplay, pageQuality, pageExport, pageAi, pageColors).forEach { walk(it) }
+    }
+
     /**
      * 置顶跨分类显示（默认关）。只影响滤镜条显示，不改置顶记录；
      * 回到主界面由 MainActivity.onResume 检测变化并重建滤镜条。
@@ -339,7 +574,7 @@ class SettingsActivity : AppCompatActivity() {
                 CategoryPopup.Item("on", "开启", "所有分类都排最前")
             ),
             selectedId = if (SettingsStore.pinnedCrossCategory(this)) "on" else "off",
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             SettingsStore.setPinnedCrossCategory(this, item.id == "on")
             renderPinnedCross()
@@ -361,7 +596,7 @@ class SettingsActivity : AppCompatActivity() {
             // 与滤镜条副标题同口径：L-Moment 与「我的色彩」都含模型色彩
             items = CategoryPopup.settingItems(CustomStyleStore.count()),
             selectedId = SettingsStore.defaultSetting(this),
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             SettingsStore.setDefaultSetting(this, item.id)
             renderValue()
@@ -371,7 +606,7 @@ class SettingsActivity : AppCompatActivity() {
     /** RAW 解码亮度：只影响之后导入的 RAW（解码发生在导入瞬间，不重解当前图）。 */
     private fun renderRawValue() {
         val level = SettingsStore.rawThrLevel(this).toString()
-        txtRawValue.text = rawLevels.firstOrNull { it.first == level }?.second ?: "标准"
+        txtRawValue.text = rawLevels.firstOrNull { it.first == level }?.second ?: "提亮"
     }
 
     private fun showRawPicker() {
@@ -379,7 +614,7 @@ class SettingsActivity : AppCompatActivity() {
             anchor = rowRaw,
             items = rawLevels.map { CategoryPopup.Item(it.first, it.second, it.third) },
             selectedId = SettingsStore.rawThrLevel(this).toString(),
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             SettingsStore.setRawThrLevel(this, item.id.toIntOrNull() ?: 0)
             renderRawValue()
@@ -452,7 +687,7 @@ class SettingsActivity : AppCompatActivity() {
                 CategoryPopup.Item("off", "关闭（推荐）", "24MP · 约 12s")
             ),
             selectedId = if (SettingsStore.m9HiResEnabled(this)) "on" else "off",
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             SettingsStore.setM9HiResEnabled(this, item.id == "on")
             renderM9HiRes()
@@ -471,7 +706,7 @@ class SettingsActivity : AppCompatActivity() {
                 CategoryPopup.Item("off", "关闭", "省时省内存")
             ),
             selectedId = if (SettingsStore.fullResEnabled(this)) "on" else "off",
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             SettingsStore.setFullResEnabled(this, item.id == "on")
             renderFullRes()
@@ -517,7 +752,7 @@ class SettingsActivity : AppCompatActivity() {
                 "DCIM/Camera" -> "dcim_camera"
                 else -> "custom"
             },
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             when (item.id) {
                 "default" -> {
@@ -606,7 +841,7 @@ class SettingsActivity : AppCompatActivity() {
                 CategoryPopup.Item("now", "按当下时间信息导出", "导出的照片在相册里如刚拍摄")
             ),
             selectedId = if (SettingsStore.exportTimeOriginal(this)) "original" else "now",
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             SettingsStore.setExportTimeMode(this, item.id)
             renderExportTime()
@@ -652,7 +887,7 @@ class SettingsActivity : AppCompatActivity() {
                 )
             ),
             selectedId = SettingsStore.exportNameFormat(this),
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             SettingsStore.setExportNameFormat(this, item.id)
             renderExportName()
@@ -695,7 +930,7 @@ class SettingsActivity : AppCompatActivity() {
                 )
             ),
             selectedId = SettingsStore.deviceInfoMode(this),
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             SettingsStore.setDeviceInfoMode(this, item.id)
             renderDeviceInfo()
@@ -728,7 +963,7 @@ class SettingsActivity : AppCompatActivity() {
                 CategoryPopup.Item("on", "开启", "七档在 16 位域运算，暗部更连续")
             ),
             selectedId = if (SettingsStore.pseudoLinearEnabled(this)) "on" else "off",
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             SettingsStore.setPseudoLinearEnabled(this, item.id == "on")
             renderPseudoLinear()
@@ -736,7 +971,39 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
-     * GPU 加速（实验，默认关）。
+     * RAW 位置信息补全（默认开）：小米专业模式 DNG 不写 GPS，同目录伴生 JPG 有。
+     * 只影响之后导入的 RAW；关掉后完全不查相册（零额外权限与查询）。
+     */
+    private fun renderRawGpsFill() {
+        val on = SettingsStore.rawGpsFillEnabled(this)
+        txtRawGpsFillValue.text = if (on) "开" else "关"
+        txtRawGpsFillHint.text = if (on) {
+            "小米专业模式的 DNG 不写位置，同目录伴生 JPG 带完整信息\n" +
+                "导入 RAW 时自动补全 GPS / 镜头 / 焦距（需允许读取相册，首次导入会请求一次）\n" +
+                "只补工作字节，不改动相册里的原文件"
+        } else {
+            "关闭：导入 RAW 时不查相册，源 DNG 没有的位置信息也不会补\n" +
+                "其它品牌 RAW 自带 GPS，本来就与本开关无关"
+        }
+    }
+
+    private fun showRawGpsFillPicker() {
+        CategoryPopup.show(
+            anchor = rowRawGpsFill,
+            items = listOf(
+                CategoryPopup.Item("on", "开启（默认）", "从伴生 JPG 补位置/镜头/焦距"),
+                CategoryPopup.Item("off", "关闭", "不查相册，零额外权限")
+            ),
+            selectedId = if (SettingsStore.rawGpsFillEnabled(this)) "on" else "off",
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
+        ) { item ->
+            SettingsStore.setRawGpsFillEnabled(this, item.id == "on")
+            renderRawGpsFill()
+        }
+    }
+
+    /**
+     * GPU 加速（实验，默认开）。
      *
      * 关闭时完全不加载 GPU 相关资源，导出与改前一致；开启后只有完美档与超分快速档走 GPU。
      * 判负（本机 GPU 更慢 / 连续失败）时 [GpuNet] 会把开关自动关掉，这里刷新即可看到。
@@ -748,7 +1015,7 @@ class SettingsActivity : AppCompatActivity() {
             "已开启：完美档与超分快速档走 GPU\n" +
                 "若本机 GPU 反而更慢，会自动改用 CPU 并把本开关关掉"
         } else {
-            "关闭（默认）：不加载 GPU，导出与改前完全一致\n" +
+            "关闭：不加载 GPU，导出与改前完全一致\n" +
                 "开启后只影响完美档与超分快速档；首次导出会多等几秒做一次本机对比"
         }
     }
@@ -757,11 +1024,11 @@ class SettingsActivity : AppCompatActivity() {
         CategoryPopup.show(
             anchor = rowGpu,
             items = listOf(
-                CategoryPopup.Item("off", "关闭（默认）", "不加载 GPU，与改前完全一致"),
-                CategoryPopup.Item("on", "开启（实验）", "完美档与超分快速档加速；更慢会自动关掉")
+                CategoryPopup.Item("off", "关闭", "不加载 GPU，与改前完全一致"),
+                CategoryPopup.Item("on", "开启（默认）", "完美档与超分快速档加速；更慢会自动关掉")
             ),
             selectedId = if (SettingsStore.gpuAccelEnabled(this)) "on" else "off",
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             val on = item.id == "on"
             SettingsStore.setGpuAccelEnabled(this, on)
@@ -783,21 +1050,21 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun hdrBoostLevelHint(level: Int): String = when (level) {
-        0 -> "轻（默认）：1.0EV，全画幅轻微提亮，最保守"
+        0 -> "轻：1.0EV，全画幅轻微提亮，最保守"
         2 -> "强：2.5EV，幅度最大，可能超出设备峰值亮度"
-        else -> "标准：1.6EV，对齐相机直出的 HDR 量级"
+        else -> "标准（默认）：1.6EV，对齐相机直出的 HDR 量级"
     }
 
     private fun showHdrBoostPicker() {
         CategoryPopup.show(
             anchor = rowHdrBoost,
             items = listOf(
-                CategoryPopup.Item("0", "轻（默认）", "1.0EV · 最保守"),
-                CategoryPopup.Item("1", "标准", "1.6EV · 对齐相机直出"),
+                CategoryPopup.Item("0", "轻", "1.0EV · 最保守"),
+                CategoryPopup.Item("1", "标准（默认）", "1.6EV · 对齐相机直出"),
                 CategoryPopup.Item("2", "强", "2.5EV · 幅度最大")
             ),
             selectedId = SettingsStore.hdrBoostLevel(this).toString(),
-            centerOnAnchor = false
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端（值/箭头一侧）
         ) { item ->
             SettingsStore.setHdrBoostLevel(this, item.id.toIntOrNull() ?: 0)
             renderHdrBoost()
@@ -1017,16 +1284,17 @@ class SettingsActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** 状态栏/导航栏与 App 黑底融为一体（与 MainActivity 一致） */
+    /** 状态栏/导航栏与页面底色融为一体（B2 起深浅两档实时取色，与 MainActivity 一致） */
     private fun applyImmersiveBars() {
-        window.statusBarColor = Color.BLACK
-        window.navigationBarColor = Color.BLACK
+        val dark = LmTheme.isDark(this)
+        window.statusBarColor = LmTheme.bg(this)
+        window.navigationBarColor = LmTheme.bg(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
         }
     }
 

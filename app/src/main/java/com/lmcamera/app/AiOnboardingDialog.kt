@@ -36,8 +36,8 @@ object AiOnboardingDialog {
             setPadding(dp(24), dp(24), dp(24), dp(18))
             background = GradientDrawable().apply {
                 cornerRadius = dp(20).toFloat()
-                setColor(Color.parseColor("#141416"))
-                setStroke(dp(1), Color.parseColor("#26FFFFFF"))
+                setColor(LmTheme.surface(activity))   // B3 token
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
         }
 
@@ -49,14 +49,14 @@ object AiOnboardingDialog {
         card.addView(TextView(activity).apply {
             text = "AI 调色来了"
             textSize = 18f
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(LmTheme.textPrimary(activity))
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setPadding(0, dp(8), 0, 0)
         })
         card.addView(TextView(activity).apply {
             text = "在色彩卡区域向上轻扫，告诉 AI 你想要的感觉。"
             textSize = 13.5f
-            setTextColor(Color.parseColor("#B8B8BC"))
+            setTextColor(LmTheme.textSecondary(activity))
             setPadding(0, dp(10), 0, 0)
             setLineSpacing(dp(4).toFloat(), 1f)
         })
@@ -68,7 +68,7 @@ object AiOnboardingDialog {
             setPadding(0, dp(14), 0, dp(14))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#1C1C1F"))
+                setColor(LmTheme.surface(activity))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -76,13 +76,13 @@ object AiOnboardingDialog {
             addView(TextView(activity).apply {
                 text = "↑"
                 textSize = 22f
-                setTextColor(Color.parseColor("#FFFFFF"))
+                setTextColor(LmTheme.textPrimary(activity))
                 gravity = Gravity.CENTER
             })
             addView(TextView(activity).apply {
                 text = "色彩卡区域上滑"
                 textSize = 12f
-                setTextColor(Color.parseColor("#8E8E93"))
+                setTextColor(LmTheme.textSecondary(activity))
                 gravity = Gravity.CENTER
                 setPadding(0, dp(4), 0, 0)
             })
@@ -92,14 +92,14 @@ object AiOnboardingDialog {
             text = "它优先复用现成色彩并自动调参；目录里没有的风格，可以在 AI 面板上传参考图" +
                 "（一次最多 5 张）让助手学习拟合并微调，保存与否由你决定。"
             textSize = 12.5f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(LmTheme.textSecondary(activity))
             setPadding(0, dp(6), 0, 0)
             setLineSpacing(dp(3).toFloat(), 1f)
         })
         card.addView(TextView(activity).apply {
             text = "需要网络。设置 → AI 服务 里有推荐预设（小米 MiMo / DeepSeek / 智谱 GLM），注册一次拿到 Key 粘贴即可。"
             textSize = 12f
-            setTextColor(Color.parseColor("#5A5A5E"))
+            setTextColor(LmTheme.textTertiary(activity))
             setPadding(0, dp(10), 0, dp(4))
         })
 
@@ -111,26 +111,26 @@ object AiOnboardingDialog {
         val dismiss = TextView(activity).apply {
             text = "知道了"
             textSize = 14f
-            setTextColor(Color.parseColor("#E8E8EA"))
+            setTextColor(LmTheme.textPrimary(activity))
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(11), dp(18), dp(11))
             background = GradientDrawable().apply {
                 cornerRadius = dp(22).toFloat()
                 setColor(Color.TRANSPARENT)
-                setStroke(dp(1), Color.parseColor("#59FFFFFF"))
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
             setOnClickListener { dialog.dismiss() }
         }
         val tryBtn = TextView(activity).apply {
             text = "立即试试 →"
             textSize = 14f
-            setTextColor(Color.parseColor("#000000"))
+            setTextColor(Color.WHITE)   // 主 CTA 品牌底恒白字
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(11), dp(18), dp(11))
             background = GradientDrawable().apply {
                 cornerRadius = dp(22).toFloat()
-                setColor(Color.parseColor("#FFFFFF"))
+                setColor(LmTheme.primaryOn(activity))
             }
             setOnClickListener {
                 dialog.dismiss()
@@ -169,6 +169,7 @@ object AiOnboardingDialog {
             }
             ViewCompat.requestApplyInsets(card)
         }
+        dialog.window?.setDimAmount(0f)   // 用户定稿：去掉背后黑遮罩
         dialog.show()
     }
 }

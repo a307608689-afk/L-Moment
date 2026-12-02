@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:padding="3dp">
+
+    <com.lmcamera.app.SquareImageView
+        android:id="@+id/rawItemImage"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#141418"
+        android:contentDescription="RAW 缩略图"
+        android:scaleType="centerCrop" />
+
+    <TextView
+        android:id="@+id/rawItemName"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#A6000000"
+        android:ellipsize="middle"
+        android:fontFamily="monospace"
+        android:maxLines="1"
+        android:paddingStart="6dp"
+        android:paddingTop="3dp"
+        android:paddingEnd="6dp"
+        android:paddingBottom="3dp"
+        android:textColor="#E8E8EA"
+        android:textSize="9sp" />
+</FrameLayout>

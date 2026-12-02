@@ -239,13 +239,25 @@ public final class Lm9Stats {
             // 逐像素权重由 blueness/warmSky 的窄斜坡驱动，在薄雾/云/山体内部会随几级噪声整段
             // 摆动；低频场把空间方差限制在探测尺度上，逐像素项只保留小幅细节响应。
             long tField0 = System.nanoTime();
-            float[][] field = FIELD_ENABLED ? buildWeightField(pp, pw, ph) : null;
+            // 线程提速方案 A：单线程热段绑 prime 核（方案 A 验收点）
+            long affField = com.lmcamera.app.CpuAffinity.bindBest();
+            float[][] field;
+            try {
+                field = FIELD_ENABLED ? buildWeightField(pp, pw, ph) : null;
+            } finally {
+                com.lmcamera.app.CpuAffinity.restore(affField);
+            }
             float[] fSky = field != null ? field[0] : null;
             float[] fVeg = field != null ? field[1] : null;
             long tField1 = System.nanoTime();
 
             long tLoop0 = System.nanoTime();
-            applyTone(px, w, h, lut, eff, dMk, dpw, fSky, fVeg, pw, ph, mx0, mx1, mfx);
+            long affLoop = com.lmcamera.app.CpuAffinity.bindBest();
+            try {
+                applyTone(px, w, h, lut, eff, dMk, dpw, fSky, fVeg, pw, ph, mx0, mx1, mfx);
+            } finally {
+                com.lmcamera.app.CpuAffinity.restore(affLoop);
+            }
             long tLoop1 = System.nanoTime();
 
             Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);

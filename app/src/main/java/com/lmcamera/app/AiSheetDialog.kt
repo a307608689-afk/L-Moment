@@ -106,6 +106,23 @@ class AiSheetDialog(private val activity: MainActivity) {
             shown = false
         }
         dialog.show()
+        // 用户定稿：去掉面板背后的黑色 dim 遮罩
+        dialog.window?.setDimAmount(0f)
+        // 状态栏穿透：BottomSheetDialog 是独立窗口，其窗口背景（含状态栏区）与内部
+        // sheet 容器（design_bottom_sheet，主题 Dark 下深灰）都会盖住主界面——全部设透明，
+        // 只留我们 root 的实色圆角底（状态栏区露出主界面，不再变白/露黑）
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.background = null
+        // 状态栏/导航栏颜色与图标：独立窗口默认继承主题 Dark（黑底白图标），改成跟随主界面——
+        // 浅色模式：导航栏=浅灰白底（手势条深色）、状态栏深色图标；深色模式：黑底白图标
+        dialog.window?.let { w ->
+            w.navigationBarColor = LmTheme.bg(activity)
+            w.statusBarColor = Color.TRANSPARENT
+            androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).apply {
+                isAppearanceLightStatusBars = !LmTheme.isDark(activity)
+                isAppearanceLightNavigationBars = !LmTheme.isDark(activity)
+            }
+        }
         // 宽屏档限宽 720dp 居中（保持 BottomSheet 交互：滑入/下滑关闭不变，只是不再横向拉满）
         DialogWidth.clampSheet(dialog, DialogWidth.AI_MAX_DP)
         shown = true
@@ -174,12 +191,14 @@ class AiSheetDialog(private val activity: MainActivity) {
     private fun buildUi() {
         root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            // 用户定稿（实色化）：抽屉底 = bg 实色 + 顶圆角 + 主题色细描边（去模糊铺图/tint 层）
             background = GradientDrawable().apply {
                 cornerRadii = floatArrayOf(
                     dp(20).toFloat(), dp(20).toFloat(), dp(20).toFloat(), dp(20).toFloat(),
                     0f, 0f, 0f, 0f
                 )
-                setColor(Color.parseColor("#0E0E10"))
+                setColor(LmTheme.bg(activity))
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
             // 明确 85% 屏高：MATCH_PARENT 会被 BottomSheet 撑到全屏，主预览就看不见了
             val h = (activity.resources.displayMetrics.heightPixels * 0.85f).toInt()
@@ -190,7 +209,7 @@ class AiSheetDialog(private val activity: MainActivity) {
         root.addView(View(activity).apply {
             background = GradientDrawable().apply {
                 cornerRadius = dp(2).toFloat()
-                setColor(Color.parseColor("#59FFFFFF"))
+                setColor(LmTheme.glassOutline(activity))   // B3 token：把手
             }
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -207,19 +226,19 @@ class AiSheetDialog(private val activity: MainActivity) {
         headerBox.addView(TextView(activity).apply {
             text = "AI 调色"
             textSize = 16f
-            setTextColor(Color.parseColor("#F2F2F2"))
+            setTextColor(LmTheme.textPrimary(activity))   // B3 token
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         })
         // 忙碌指示放在标题旁：内容再多也不会被滚出视野（之前放在滚动区顶部，一多就看不到）
         busyChip = TextView(activity).apply {
             text = "处理中"
             textSize = 10.5f
-            setTextColor(Color.parseColor("#C8C8CC"))
+            setTextColor(LmTheme.textSecondary(activity))
             setPadding(dp(8), dp(3), dp(8), dp(3))
             background = GradientDrawable().apply {
                 cornerRadius = dp(9).toFloat()
-                setColor(Color.parseColor("#1C1C1F"))
-                setStroke(dp(1), Color.parseColor("#2EFFFFFF"))
+                setColor(LmTheme.surface(activity))   // B3 token：输入框/胶囊底
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
             visibility = View.GONE
         }
@@ -269,7 +288,7 @@ class AiSheetDialog(private val activity: MainActivity) {
         }
         status = TextView(activity).apply {
             textSize = 12.5f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(LmTheme.textSecondary(activity))
             setLineSpacing(dp(3).toFloat(), 1f)
         }
         content.addView(status)
@@ -296,7 +315,7 @@ class AiSheetDialog(private val activity: MainActivity) {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(6), dp(16), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0E0E10"))
+                setColor(LmTheme.bg(activity))   // B2/B3 token：抽屉底色
             }
         }
 
@@ -331,7 +350,7 @@ class AiSheetDialog(private val activity: MainActivity) {
         strLabel = TextView(activity).apply {
             text = "力度 $aiStrength%"
             textSize = 12f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(LmTheme.textSecondary(activity))
         }
         strengthRow.addView(strLabel)
         strBar = SeekBar(activity).apply {
@@ -383,13 +402,13 @@ class AiSheetDialog(private val activity: MainActivity) {
             private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 1.5f * density
-                color = Color.parseColor("#F2F2F2")
+                color = LmTheme.textPrimary(activity)   // B3 token：图库图标画笔
                 strokeJoin = Paint.Join.ROUND
                 strokeCap = Paint.Cap.ROUND
             }
             private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
-                color = Color.parseColor("#F2F2F2")
+                color = LmTheme.textPrimary(activity)   // B3 token：图库图标画笔
             }
             private val path = Path()
 
@@ -424,20 +443,20 @@ class AiSheetDialog(private val activity: MainActivity) {
         }.apply {
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#1C1C1F"))
-                setStroke(dp(1), Color.parseColor("#1FFFFFFF"))
+                setColor(LmTheme.surface(activity))   // B3 token：输入框/胶囊底
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
             setOnClickListener { activity.launchAiRefPicker() }
         }
         input = EditText(activity).apply {
             hint = "描述你想要的感觉…"
-            setHintTextColor(Color.parseColor("#5A5A5E"))
-            setTextColor(Color.parseColor("#F2F2F2"))
+            setHintTextColor(LmTheme.textTertiary(activity))
+            setTextColor(LmTheme.textPrimary(activity))   // B3 token
             textSize = 13.5f
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#1C1C1F"))
-                setStroke(dp(1), Color.parseColor("#1FFFFFFF"))
+                setColor(LmTheme.surface(activity))   // B3 token：输入框/胶囊底
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
             setPadding(dp(14), dp(10), dp(14), dp(10))
             maxLines = 3
@@ -454,7 +473,7 @@ class AiSheetDialog(private val activity: MainActivity) {
         sendBtn = TextView(activity).apply {
             text = "发送"
             textSize = 13.5f
-            setTextColor(Color.parseColor("#000000"))
+            setTextColor(Color.WHITE)   // B3：主 CTA（品牌底）恒白字
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(10), dp(16), dp(10))
@@ -477,6 +496,7 @@ class AiSheetDialog(private val activity: MainActivity) {
         bottomBox.addView(inputRow)
         root.addView(bottomBox)
 
+        // 用户定稿（实色化）：抽屉底 = bg 实色（去掉模糊铺图与 tint 层）
         dialog.setContentView(root)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         // ADJUST_NOTHING：窗口不随键盘 resize（否则 ime inset 不会派发到抽屉），
@@ -517,23 +537,23 @@ class AiSheetDialog(private val activity: MainActivity) {
     private fun pill(filled: Boolean): GradientDrawable = GradientDrawable().apply {
         cornerRadius = dp(14).toFloat()
         if (filled) {
-            setColor(Color.parseColor("#FFFFFF"))
+            setColor(LmTheme.primaryOn(activity))   // B3：主 CTA 品牌底（深浅分档）
         } else {
             setColor(Color.TRANSPARENT)
-            setStroke(dp(1), Color.parseColor("#59FFFFFF"))
+            setStroke(dp(1), LmTheme.glassOutline(activity))
         }
     }
 
     private fun actionChip(label: String): TextView = TextView(activity).apply {
         text = label
         textSize = 12f
-        setTextColor(Color.parseColor("#E8E8EA"))
+        setTextColor(LmTheme.textPrimary(activity))
         gravity = Gravity.CENTER
         setPadding(dp(12), dp(7), dp(12), dp(7))
         background = GradientDrawable().apply {
             cornerRadius = dp(16).toFloat()
-            setColor(Color.parseColor("#14FFFFFF"))
-            setStroke(dp(1), Color.parseColor("#2EFFFFFF"))
+            setColor(LmTheme.surface(activity))
+            setStroke(dp(1), LmTheme.glassOutline(activity))
         }
     }
 
@@ -629,8 +649,7 @@ class AiSheetDialog(private val activity: MainActivity) {
             anchor = chip,
             items = list.map { CategoryPopup.Item(it.id, it.name, it.model) },
             selectedId = AiProviderStore.currentProvider(activity)?.id,
-            centerOnAnchor = false,
-            alignEnd = true          // 芯片贴右边缘：弹窗与它右缘对齐，别再被屏幕夹到左边
+            alignEnd = true   // 用户定稿：弹层右缘对齐触发点右端
         ) { item ->
             AiProviderStore.setCurrentProvider(activity, item.id)
             provider = AiProviderStore.currentProvider(activity)
@@ -729,7 +748,7 @@ class AiSheetDialog(private val activity: MainActivity) {
         val body = TextView(activity).apply {
             this.text = text
             textSize = 13f
-            setTextColor(Color.parseColor(if (muted) "#8E8E93" else "#E8E8EA"))
+            setTextColor(if (muted) LmTheme.textSecondary(activity) else LmTheme.textPrimary(activity))
             setLineSpacing(dp(3).toFloat(), 1f)
         }
         row.addView(dot)
@@ -756,7 +775,7 @@ class AiSheetDialog(private val activity: MainActivity) {
         attachRow.addView(TextView(activity).apply {
             text = "参考图"
             textSize = 11.5f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(LmTheme.textSecondary(activity))
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { rightMargin = dp(8) })
@@ -768,7 +787,7 @@ class AiSheetDialog(private val activity: MainActivity) {
                 clipToOutline = true
                 background = GradientDrawable().apply {
                     cornerRadius = dp(8).toFloat()
-                    setColor(Color.parseColor("#232326"))
+                    setColor(LmTheme.surface(activity))
                 }
                 layoutParams = FrameLayout.LayoutParams(dp(40), dp(40))
             })
@@ -794,7 +813,7 @@ class AiSheetDialog(private val activity: MainActivity) {
         attachRow.addView(TextView(activity).apply {
             text = "发送时学习拟合"
             textSize = 11f
-            setTextColor(Color.parseColor("#5A5A5E"))
+            setTextColor(LmTheme.textTertiary(activity))
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { leftMargin = dp(4) })
@@ -806,26 +825,26 @@ class AiSheetDialog(private val activity: MainActivity) {
         ctaRow.addView(TextView(activity).apply {
             text = "保存这套色彩"
             textSize = 13.5f
-            setTextColor(Color.parseColor("#000000"))
+            setTextColor(Color.WHITE)   // B3：主 CTA（品牌底）恒白字
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(10), dp(18), dp(10))
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#FFFFFF"))
+                setColor(LmTheme.primaryOn(activity))   // B3：主 CTA 品牌底（深浅分档）
             }
             setOnClickListener { askSaveName(name) }
         })
         ctaRow.addView(TextView(activity).apply {
             text = "仅本次使用"
             textSize = 13.5f
-            setTextColor(Color.parseColor("#E8E8EA"))
+            setTextColor(LmTheme.textPrimary(activity))
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(10), dp(18), dp(10))
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
                 setColor(Color.TRANSPARENT)
-                setStroke(dp(1), Color.parseColor("#59FFFFFF"))
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
             setOnClickListener {
                 host.clearPendingReferenceStyle()
@@ -843,32 +862,32 @@ class AiSheetDialog(private val activity: MainActivity) {
             setPadding(dp(22), dp(20), dp(22), dp(12))
             background = GradientDrawable().apply {
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#141416"))
-                setStroke(dp(1), Color.parseColor("#26FFFFFF"))
+                setColor(LmTheme.surface(activity))
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
         }
         dialogView.addView(TextView(activity).apply {
             text = "保存这套色彩"
             textSize = 16f
-            setTextColor(Color.parseColor("#F2F2F2"))
+            setTextColor(LmTheme.textPrimary(activity))   // B3 token
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         })
         dialogView.addView(TextView(activity).apply {
             text = "由参考图拟合，会作为一套新的「我的色彩」加入滤镜条；不会修改任何已有色彩。"
             textSize = 12f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(LmTheme.textSecondary(activity))
             setPadding(0, dp(8), 0, dp(10))
             setLineSpacing(dp(3).toFloat(), 1f)
         })
         val edit = EditText(activity).apply {
             setText(host.pendingReferenceDefaultName().ifBlank { suggested })
             setSelection(text.length)
-            setTextColor(Color.parseColor("#F2F2F2"))
-            setHintTextColor(Color.parseColor("#5A5A5E"))
+            setTextColor(LmTheme.textPrimary(activity))   // B3 token
+            setHintTextColor(LmTheme.textTertiary(activity))
             textSize = 14f
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#1C1C1F"))
+                setColor(LmTheme.surface(activity))   // B3 token：输入框/胶囊底
             }
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
@@ -884,23 +903,23 @@ class AiSheetDialog(private val activity: MainActivity) {
         row.addView(TextView(activity).apply {
             text = "取消"
             textSize = 13.5f
-            setTextColor(Color.parseColor("#E8E8EA"))
+            setTextColor(LmTheme.textPrimary(activity))
             setPadding(dp(16), dp(9), dp(16), dp(9))
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.parseColor("#59FFFFFF"))
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
             setOnClickListener { d.dismiss() }
         })
         row.addView(TextView(activity).apply {
             text = "保存"
             textSize = 13.5f
-            setTextColor(Color.parseColor("#000000"))
+            setTextColor(Color.WHITE)   // B3：主 CTA（品牌底）恒白字
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setPadding(dp(18), dp(9), dp(18), dp(9))
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor("#FFFFFF"))
+                setColor(LmTheme.primaryOn(activity))   // B3：主 CTA 品牌底（深浅分档）
             }
             setOnClickListener {
                 val name = edit.text?.toString()?.trim().orEmpty()

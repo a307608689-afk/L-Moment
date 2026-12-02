@@ -93,6 +93,16 @@ public final class Dither {
      *              不同后处理段传不同值以保持互相独立）。{@code <0} 走旧的自增口径
      */
     public static void tpdf(Bitmap bmp, float ampLsb, int yBase, int phase) {
+        // 线程提速方案 A：单线程像素循环绑 prime 核（频率差 ≈ +22%）；bindBest 返回 0 时零变化
+        long affSaved = com.lmcamera.app.CpuAffinity.bindBest();
+        try {
+            tpdfInner(bmp, ampLsb, yBase, phase);
+        } finally {
+            com.lmcamera.app.CpuAffinity.restore(affSaved);
+        }
+    }
+
+    private static void tpdfInner(Bitmap bmp, float ampLsb, int yBase, int phase) {
         if (bmp == null || bmp.isRecycled() || ampLsb <= 0f) return;
         // 调用方约定传 mutable；不可变时静默跳过——绝不在这里 copy（会隐性分配 50MB）
         if (!bmp.isMutable()) return;

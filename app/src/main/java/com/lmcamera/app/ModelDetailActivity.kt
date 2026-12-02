@@ -1,5 +1,7 @@
 package com.lmcamera.app
 
+import android.app.Dialog
+
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -9,6 +11,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.GridLayout
 import android.widget.ImageView
@@ -37,11 +40,7 @@ class ModelDetailActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_STYLE_ID = "extra_style_id"
 
-        private const val BG = 0xFF0E0E0F.toInt()
-        private const val CARD_BG = 0xFF1C1C1E.toInt()
-        private const val TEXT = 0xFFFFFFFF.toInt()
-        private const val TEXT_DIM = 0xFF8E8E93.toInt()
-        private const val ACCENT = 0xFFFF453A.toInt()
+        // （B4）配色常量已移为实例级主题色（见类内 BG/CARD_BG/TEXT/TEXT_DIM/ACCENT）
     }
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -62,17 +61,34 @@ class ModelDetailActivity : AppCompatActivity() {
             if (!uris.isNullOrEmpty()) enhance(uris)
         }
 
+    // B4 主题化：原 companion 常量改为实例级实时取色（深浅两档）
+    private val BG get() = LmTheme.bg(this)
+    private val CARD_BG get() = LmTheme.surface(this)
+    private val TEXT get() = LmTheme.textPrimary(this)
+    private val TEXT_DIM get() = LmTheme.textSecondary(this)
+    private val ACCENT get() = LmTheme.primaryOn(this)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FormFactor.applyOrientation(this) // 手机/折叠态锁竖屏，平板与折叠展开自由
         styleId = intent?.getStringExtra(EXTRA_STYLE_ID).orEmpty()
         if (styleId.isEmpty() || CustomStyleStore.byId(styleId) == null) {
             finish()
             return
         }
+        // 状态栏/导航栏跟随主题底色与图标深浅（独立 Activity 主题钉死 Dark，不设则黑底白图标）
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
         window.statusBarColor = BG
+        window.navigationBarColor = BG
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !LmTheme.isDark(this@ModelDetailActivity)
+            isAppearanceLightNavigationBars = !LmTheme.isDark(this@ModelDetailActivity)
+        }
         host = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
+            // T8 全局玻璃底座：模糊快照铺底 + 平面 tint；无快照回退实底
+            LmTheme.glassSurfaceBg(this@ModelDetailActivity)?.let { background = it } ?: setBackgroundColor(BG)
             fitsSystemWindows = true
         }
         setContentView(host)
@@ -246,7 +262,7 @@ class ModelDetailActivity : AppCompatActivity() {
         val img = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             // 圆角与格子同心：外圆 dp(8) 减去内缩 dp(3)
-            background = roundedRect(0xFF232326.toInt(), dp(5).toFloat())
+            background = roundedRect(CARD_BG, dp(5).toFloat())
             clipToOutline = true
             setImageBitmap(
                 ModelRefStore.thumbFile(this@ModelDetailActivity, styleId, index)
@@ -270,7 +286,10 @@ class ModelDetailActivity : AppCompatActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedRect(if (current) 0xFF2A1A1B.toInt() else CARD_BG, dp(10).toFloat())
+            background = roundedRect(
+                if (current) LmTheme.selectedTint(this@ModelDetailActivity) else CARD_BG,
+                dp(10).toFloat()
+            )
             setPadding(dp(12), 0, dp(12), 0)
             isClickable = true
             setOnClickListener { rollback(v) }
@@ -298,7 +317,7 @@ class ModelDetailActivity : AppCompatActivity() {
         textSize = 13f
         setTextColor(TEXT)
         gravity = Gravity.CENTER
-        background = roundedRect(0xFF2C2C2E.toInt(), dp(10).toFloat())
+        background = roundedRect(CARD_BG, dp(10).toFloat())
         isClickable = true
         setOnClickListener { onClick() }
     }
@@ -354,11 +373,10 @@ class ModelDetailActivity : AppCompatActivity() {
             append("新参考图会和旧统计量一起重新烘焙，生成一个新版本（旧版本随时可回退，近期没用到的会自动重烘）。\n")
             append("参考图本身不保存，只留统计量与缩略图。")
         }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("添加参考图")
-            .setMessage(msg)
-            .setPositiveButton("选择参考图") { _, _ -> pickRefs.launch("image/*") }
-            .setNegativeButton("取消", null)
+        LmDialog.builder(this)
+            .title("添加参考图")
+            .message(msg)
+            .positive("选择参考图") { pickRefs.launch("image/*"); true }
             .show()
     }
 
@@ -579,11 +597,10 @@ class ModelDetailActivity : AppCompatActivity() {
         if (disabled.isEmpty()) { toast("没有排除任何参考图"); return }
         val enabled = def.seeds.indices.filter { !disabled.contains(it) }
         if (enabled.isEmpty()) { toast("全部参考图都被排除了"); return }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("重新生成")
-            .setMessage("用剩余 ${enabled.size} 张参考图重新烘焙一个新版本（${disabled.size} 张已排除，旧版本仍可回退）。")
-            .setPositiveButton("生成") { _, _ -> rebake(def, enabled) }
-            .setNegativeButton("取消", null)
+        LmDialog.builder(this)
+            .title("重新生成")
+            .message("用剩余 ${enabled.size} 张参考图重新烘焙一个新版本（${disabled.size} 张已排除，旧版本仍可回退）。")
+            .positive("生成") { rebake(def, enabled); true }
             .show()
     }
 
@@ -666,17 +683,21 @@ class ModelDetailActivity : AppCompatActivity() {
             setPadding(dp(24), dp(8), dp(24), 0)
             addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("重命名")
-            .setView(box)
-            .setPositiveButton("保存") { _, _ ->
+        LmDialog.builder(this)
+            .title("重命名")
+            .view(box)
+            .positive("保存") {
                 val name = input.text?.toString()?.trim().orEmpty()
-                if (name.isEmpty()) { toast("名称不能为空"); return@setPositiveButton }
-                def.name = name.take(12)
-                CustomStyleStore.put(this, def)
-                rebuild()
+                if (name.isEmpty()) {
+                    toast("名称不能为空")
+                    false
+                } else {
+                    def.name = name.take(12)
+                    CustomStyleStore.put(this, def)
+                    rebuild()
+                    true
+                }
             }
-            .setNegativeButton("取消", null)
             .show()
     }
 
@@ -696,7 +717,7 @@ class ModelDetailActivity : AppCompatActivity() {
 
     // ---- 工具 ----
 
-    private fun progressDialog(tip: String): Pair<TextView, androidx.appcompat.app.AlertDialog> {
+    private fun progressDialog(tip: String): Pair<TextView, Dialog> {
         val tv = TextView(this).apply {
             text = tip
             textSize = 13f
@@ -713,12 +734,12 @@ class ModelDetailActivity : AppCompatActivity() {
             )
             addView(tv)
         }
-        val dlg = MaterialAlertDialogBuilder(this)
-            .setTitle("生成中")
-            .setView(box)
-            .setNegativeButton("取消") { _, _ -> canceled = true }
-            .setCancelable(false)
-            .create()
+        val dlg = LmDialog.builder(this)
+            .title("生成中")
+            .view(box)
+            .cancelable(false)
+            .negative("取消") { canceled = true }
+            .show()
         return tv to dlg
     }
 

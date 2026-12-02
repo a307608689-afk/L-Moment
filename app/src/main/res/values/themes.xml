@@ -7,14 +7,18 @@
       不设就会落到 M3 浅色 surface，那就是启动时闪的那一帧白。
       状态栏/导航栏颜色也一并写进主题，让 setContentView 之前的第一帧就是黑的。
 
+      2026-11-30 更新：UI 已有深色三档，启动窗/窗口首帧底色改用 window_bg 颜色资源，
+      按 values-night 跟系统深浅色切换，消除浅色档冷启动「黑一下再转浅色」。
+      父主题仍保持 Dark（未 token 化的 M3 组件配色不变，避免"各种白一下"回归）。
+
       materialAlertDialogTheme：AppCompat 的 AlertDialog 走 alertDialogTheme，
       背景是老的 9-patch（圆角约 2dp），所以看起来"很方"。这里换到 Material 的弹窗样式，
       并把 shape 的圆角对齐色彩卡：cardCorner = 12dp（MainActivity.cardCorner）。
     -->
     <style name="Base.Theme.LMCamera" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="android:windowBackground">#FF000000</item>
-        <item name="android:statusBarColor">#FF000000</item>
-        <item name="android:navigationBarColor">#FF000000</item>
+        <item name="android:windowBackground">@color/window_bg</item>
+        <item name="android:statusBarColor">@color/window_bg</item>
+        <item name="android:navigationBarColor">@color/window_bg</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.LMCamera.MaterialAlertDialog</item>
     </style>
 

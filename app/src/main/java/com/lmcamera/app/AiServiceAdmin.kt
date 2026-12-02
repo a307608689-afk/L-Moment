@@ -89,7 +89,7 @@ class AiServiceAdmin(
                 addView(TextView(activity).apply {
                     text = preset.label
                     textSize = 14.5f
-                    setTextColor(Color.parseColor("#E8E8EA"))
+                    setTextColor(LmTheme.textPrimary(activity))
                 })
             }
             row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -104,7 +104,7 @@ class AiServiceAdmin(
             row.addView(TextView(activity).apply {
                 text = "使用"
                 textSize = 12f
-                setTextColor(Color.parseColor("#E8E8EA"))
+                setTextColor(LmTheme.textPrimary(activity))
                 setPadding(dp(8), dp(6), dp(6), dp(6))
             })
             row.setOnClickListener { showProviderEditor(null, preset) }
@@ -124,7 +124,7 @@ class AiServiceAdmin(
                 addView(TextView(activity).apply {
                     text = p.name.ifBlank { p.model }
                     textSize = 14.5f
-                    setTextColor(Color.parseColor("#E8E8EA"))
+                    setTextColor(LmTheme.textPrimary(activity))
                 })
                 addView(TextView(activity).apply {
                     text = buildString {
@@ -139,7 +139,7 @@ class AiServiceAdmin(
                         if (current?.id == p.id) append(" · 当前")
                     }
                     textSize = 11.5f
-                    setTextColor(Color.parseColor("#8E8E93"))
+                    setTextColor(LmTheme.textSecondary(activity))
                     setPadding(0, dp(3), 0, 0)
                 })
             }
@@ -147,7 +147,10 @@ class AiServiceAdmin(
             row.addView(TextView(activity).apply {
                 text = if (current?.id == p.id) "使用中" else "选用"
                 textSize = 12f
-                setTextColor(Color.parseColor(if (current?.id == p.id) "#7BC96F" else "#E8E8EA"))
+                setTextColor(
+                    if (current?.id == p.id) Color.parseColor("#7BC96F")
+                    else LmTheme.textPrimary(activity)
+                )
                 setPadding(dp(10), dp(6), dp(6), dp(6))
                 setOnClickListener {
                     AiProviderStore.setCurrentProvider(activity, p.id)
@@ -162,7 +165,7 @@ class AiServiceAdmin(
             addView(TextView(activity).apply {
                 text = "＋ 添加模型服务"
                 textSize = 13.5f
-                setTextColor(Color.parseColor("#F2F2F2"))
+                setTextColor(LmTheme.textPrimary(activity))
             })
             setOnClickListener { showProviderEditor(null) }
         })
@@ -178,8 +181,8 @@ class AiServiceAdmin(
             setPadding(dp(20), dp(18), dp(20), dp(12))
             background = GradientDrawable().apply {
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#141416"))
-                setStroke(dp(1), Color.parseColor("#26FFFFFF"))
+                setColor(LmTheme.surface(activity))
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
         }
         box.addView(TextView(activity).apply {
@@ -189,7 +192,7 @@ class AiServiceAdmin(
                 else -> "添加模型服务"
             }
             textSize = 16f
-            setTextColor(Color.parseColor("#F2F2F2"))
+            setTextColor(LmTheme.textPrimary(activity))
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         })
 
@@ -201,9 +204,9 @@ class AiServiceAdmin(
         val visionBox = CheckBox(activity).apply {
             text = "该模型支持看图（多模态）"
             isChecked = vision
-            setTextColor(Color.parseColor("#C8C8CC"))
+            setTextColor(LmTheme.textSecondary(activity))
             textSize = 13f
-            buttonTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#FFFFFF"))
+            buttonTintList = android.content.res.ColorStateList.valueOf(LmTheme.primaryOn(activity))
             setOnCheckedChangeListener { _, checked -> vision = checked }
         }
         box.addView(visionBox, LinearLayout.LayoutParams(
@@ -216,7 +219,7 @@ class AiServiceAdmin(
         val thinkLabel = TextView(activity).apply {
             text = "深度思考：${AiProvider.thinkingName(thinkingLevel)} ▾"
             textSize = 13f
-            setTextColor(Color.parseColor("#E8E8EA"))
+            setTextColor(LmTheme.textPrimary(activity))
             setPadding(0, dp(12), 0, dp(2))
             setOnClickListener {
                 CategoryPopup.show(
@@ -227,7 +230,7 @@ class AiServiceAdmin(
                         CategoryPopup.Item("2", "关闭", "仅部分服务支持")
                     ),
                     selectedId = thinkingLevel.toString(),
-                    centerOnAnchor = false
+                    alignEnd = true   // 用户定稿：弹层右缘对齐触发行右端
                 ) { item ->
                     thinkingLevel = item.id.toIntOrNull() ?: AiProvider.THINK_LOW
                     text = "深度思考：${AiProvider.thinkingName(thinkingLevel)} ▾"
@@ -259,11 +262,11 @@ class AiServiceAdmin(
         actions.addView(TextView(activity).apply {
             text = "模型列表"
             textSize = 13f
-            setTextColor(Color.parseColor("#E8E8EA"))
+            setTextColor(LmTheme.textPrimary(activity))
             setPadding(dp(14), dp(8), dp(14), dp(8))
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.parseColor("#59FFFFFF"))
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
             setOnClickListener {
                 val p = providerFrom(existing, preset, name, base, model, key, vision, thinkingLevel)
@@ -282,11 +285,11 @@ class AiServiceAdmin(
         actions.addView(TextView(activity).apply {
             text = "测试"
             textSize = 13f
-            setTextColor(Color.parseColor("#E8E8EA"))
+            setTextColor(LmTheme.textPrimary(activity))
             setPadding(dp(14), dp(8), dp(14), dp(8))
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.parseColor("#59FFFFFF"))
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
             setOnClickListener {
                 val p = providerFrom(existing, preset, name, base, model, key, vision, thinkingLevel)
@@ -314,12 +317,12 @@ class AiServiceAdmin(
         actions.addView(TextView(activity).apply {
             text = "保存"
             textSize = 13f
-            setTextColor(Color.parseColor("#000000"))
+            setTextColor(Color.WHITE)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setPadding(dp(16), dp(8), dp(16), dp(8))
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor("#FFFFFF"))
+                setColor(LmTheme.primaryOn(activity))
             }
             setOnClickListener {
                 val b = base.text.toString().trim()
@@ -434,7 +437,7 @@ class AiServiceAdmin(
         val bodyView = TextView(activity).apply {
             this.text = message
             textSize = 12.5f
-            setTextColor(Color.parseColor("#C8C8CC"))
+            setTextColor(LmTheme.textSecondary(activity))
             setPadding(dp(2), dp(6), dp(2), dp(2))
             setTextIsSelectable(true)
             setLineSpacing(dp(3).toFloat(), 1f)
@@ -446,14 +449,14 @@ class AiServiceAdmin(
             setPadding(dp(20), dp(18), dp(20), dp(12))
             background = GradientDrawable().apply {
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#141416"))
-                setStroke(dp(1), Color.parseColor("#26FFFFFF"))
+                setColor(LmTheme.surface(activity))
+                setStroke(dp(1), LmTheme.glassOutline(activity))
             }
         }
         box.addView(TextView(activity).apply {
             text = title
             textSize = 16f
-            setTextColor(Color.parseColor("#F2F2F2"))
+            setTextColor(LmTheme.textPrimary(activity))
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         })
         box.addView(scroll, LinearLayout.LayoutParams(
@@ -464,13 +467,13 @@ class AiServiceAdmin(
         val okBtn = TextView(activity).apply {
             text = "知道了"
             textSize = 13f
-            setTextColor(Color.parseColor("#000000"))
+            setTextColor(Color.WHITE)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(9), dp(18), dp(9))
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor("#FFFFFF"))
+                setColor(LmTheme.primaryOn(activity))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -503,14 +506,14 @@ class AiServiceAdmin(
     private fun sectionTitle(text: String): TextView = TextView(activity).apply {
         this.text = text
         textSize = 12.5f
-        setTextColor(Color.parseColor("#8E8E93"))
+        setTextColor(LmTheme.textSecondary(activity))
         setPadding(dp(4), dp(18), dp(4), dp(6))
     }
 
     private fun hint(text: String): TextView = TextView(activity).apply {
         this.text = text
         textSize = 11.5f
-        setTextColor(Color.parseColor("#5A5A5E"))
+        setTextColor(LmTheme.textTertiary(activity))
         setLineSpacing(dp(3).toFloat(), 1f)
         setPadding(dp(4), dp(4), dp(4), dp(4))
     }
@@ -521,7 +524,7 @@ class AiServiceAdmin(
         setPadding(dp(14), dp(12), dp(12), dp(12))
         background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
-            setColor(Color.parseColor("#14FFFFFF"))
+            setColor(LmTheme.surface(activity))
         }
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -533,18 +536,18 @@ class AiServiceAdmin(
         parent.addView(TextView(activity).apply {
             text = label
             textSize = 11.5f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(LmTheme.textSecondary(activity))
             setPadding(0, dp(10), 0, dp(4))
         })
         val edit = EditText(activity).apply {
             setText(value)
             setSelection(text.length)
             textSize = 13.5f
-            setTextColor(Color.parseColor("#F2F2F2"))
-            setHintTextColor(Color.parseColor("#5A5A5E"))
+            setTextColor(LmTheme.textPrimary(activity))
+            setHintTextColor(LmTheme.textTertiary(activity))
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#1C1C1F"))
+                setColor(LmTheme.surface(activity))
             }
             setPadding(dp(12), dp(9), dp(12), dp(9))
             inputType = if (password) {

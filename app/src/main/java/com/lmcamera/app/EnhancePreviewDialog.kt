@@ -70,6 +70,7 @@ class EnhancePreviewDialog private constructor(
                 activity, base, renderOld, renderNew, addedCount, totalCount,
                 allowStrength, onApply, onCancel, onCleanup
             )
+            d.dialog.window?.setDimAmount(0f)   // 用户定稿：去掉背后黑遮罩
             d.dialog.show()
             return d
         }
@@ -109,13 +110,13 @@ class EnhancePreviewDialog private constructor(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(16), dp(18), dp(14))
             background = GradientDrawable().apply {
-                setColor(0xFF232326.toInt())   // 与历史版本面板同色，避免两套深灰
+                setColor(LmTheme.surface(activity))   // B4 token：面板底色随深浅档
                 cornerRadius = dp(20).toFloat()
             }
         }
 
-        root.addView(label("增强预览", 17f, 0xFFFFFFFF.toInt(), true))
-        val tvInfo = label("参考图共 $totalCount 张（本次新增 $addedCount 张）", 12f, 0xFF8E8E93.toInt(), false)
+        root.addView(label("增强预览", 17f, LmTheme.textPrimary(activity), true))
+        val tvInfo = label("参考图共 $totalCount 张（本次新增 $addedCount 张）", 12f, LmTheme.textSecondary(activity), false)
         tvInfo.setPadding(0, dp(4), 0, dp(12))
         root.addView(tvInfo)
 
@@ -134,7 +135,7 @@ class EnhancePreviewDialog private constructor(
 
         if (allowStrength) {
             tvStrength.text = "强度 $strengthPercent%"
-            tvStrength.setTextColor(0xFFFFFFFF.toInt())
+            tvStrength.setTextColor(LmTheme.textPrimary(activity))
             tvStrength.textSize = 13f
             tvStrength.setPadding(0, dp(14), 0, dp(6))
             root.addView(tvStrength)
@@ -161,15 +162,15 @@ class EnhancePreviewDialog private constructor(
 
         val hint = if (allowStrength) "拖动强度看效果 · 应用后才写入新版本"
         else "新版本为模型参数，无法与旧版 LUT 按强度混合 · 按 100% 应用"
-        val tvHint = label(hint, 11f, 0xFF6E6E73.toInt(), false)
+        val tvHint = label(hint, 11f, LmTheme.textTertiary(activity), false)
         tvHint.setPadding(0, dp(2), 0, dp(14))
         root.addView(tvHint)
 
         val buttons = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val cancel = button("取消", 0xFF2C2C2E.toInt(), 0xFFC7C7CC.toInt())
-        val apply = button("应用", 0xFFC8102E.toInt(), Color.WHITE)
+        val cancel = button("取消", LmTheme.surface(activity), LmTheme.textSecondary(activity))
+        val apply = button("应用", LmTheme.primaryOn(activity), Color.WHITE)
         tvApply = apply
         cancel.setOnClickListener { dialog.dismiss() }
         apply.setOnClickListener {

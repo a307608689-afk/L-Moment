@@ -58,6 +58,8 @@ object Lm9Net {
 
     /** @return 处理后 JPEG 字节；任何失败返回 null（调用方回落 M9 正常链）。 */
     fun run(app: Context, jpeg: ByteArray): ByteArray? {
+        // 线程亲和性批：推理段绑大核（同 M9Distill.run 口径）
+        val aff = CpuAffinity.bind()
         return try {
             val t0 = System.currentTimeMillis()
             val styled = styledInternal(app, jpeg) ?: return null
@@ -69,6 +71,8 @@ object Lm9Net {
         } catch (t: Throwable) {
             DiagLog.e(TAG, "L-M9 模型链失败，回落 M9 正常链", t)
             null
+        } finally {
+            CpuAffinity.restore(aff)
         }
     }
 

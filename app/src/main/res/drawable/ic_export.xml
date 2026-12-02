@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="18dp"
+    android:height="18dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 导出：箭头出盘（arrow up out of tray），描边圆头 -->
+    <path
+        android:pathData="M12,14 L12,5 M7.5,8.5 L12,4 L16.5,8.5 M5,19 L19,19"
+        android:strokeWidth="2"
+        android:strokeColor="#E8E8EA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillType="nonZero" />
+</vector>

@@ -17,6 +17,8 @@ object M9Ae {
 
     private const val TAG = "M9AE"
     private const val ASSET = "m9_ae_main.json"
+    private const val ASSET_TELE = "m9_ae_tele.json"
+    private const val OPTICAL_ZOOM = 4.0
 
     class AEResult(
         val luxIndex: Double,
@@ -34,16 +36,28 @@ object M9Ae {
 
     @Volatile private var root: JSONObject? = null
     @Volatile private var meteringObj: JSONObject? = null
+    @Volatile private var teleRoot: JSONObject? = null
 
     fun init(app: Context) {
-        if (root != null) return
+        if (root != null && teleRoot != null) return
         synchronized(this) {
-            if (root != null) return
-            val text = app.assets.open(ASSET).use { String(it.readBytes(), Charsets.UTF_8) }
-            val r = JSONObject(text)
-            root = r
-            meteringObj = r.getJSONObject("metering")
-            DiagLog.w(TAG, "AE 表就绪 ${text.length / 1024}KB")
+            if (root == null) {
+                val text = app.assets.open(ASSET).use { String(it.readBytes(), Charsets.UTF_8) }
+                val r = JSONObject(text)
+                root = r
+                meteringObj = r.getJSONObject("metering")
+                DiagLog.w(TAG, "AE 表就绪 ${text.length / 1024}KB")
+            }
+            if (teleRoot == null) {
+                teleRoot = try {
+                    val t = app.assets.open(ASSET_TELE).use { String(it.readBytes(), Charsets.UTF_8) }
+                    DiagLog.w(TAG, "AE tele 表就绪 ${t.length / 1024}KB")
+                    JSONObject(t)
+                } catch (e: Throwable) {
+                    DiagLog.w(TAG, "AE tele 表不可用：${e.message}")
+                    null
+                }
+            }
         }
     }
 
@@ -56,8 +70,13 @@ object M9Ae {
     }
 
     fun meter(bb: ByteBuffer, w: Int, h: Int, luxIndex: Double, mode: String = "m9"): AEResult {
-        val r = root ?: throw IllegalStateException("M9Ae.init 未调用")
-        val m = if (mode == "m9") meteringObj!! else r.getJSONObject("metering_normal")
+        val mainRoot = root ?: throw IllegalStateException("M9Ae.init 未调用")
+        val r = if (mode == "tele") (teleRoot ?: mainRoot) else mainRoot
+        val m = when (mode) {
+            "m9" -> meteringObj!!
+            "tele" -> r.getJSONObject("metering")
+            else -> r.getJSONObject("metering_normal")
+        }
         val stats = stats(bb, w, h)
         val blocks = stats.first
         val pix = stats.second
@@ -76,14 +95,28 @@ object M9Ae {
         val drNode = arr(m, "base_target_by_lux.base_target_dr_node")
         val baseTab = arr2(m, "base_target_by_lux.base_target")
         val base = i2(lux, dr, bl, drNode, baseTab)
-        val s = r.getJSONObject("stylization")
-        val styleOn = mode == "m9" && JSONObject(s.toString()).optBoolean("enable_stylization.value", false)
-        val style = if (styleOn) {
-            val ln = arr(s, "style_base.style_base_target_lux_node")
-            val sc = arr2(s, "style_base.style_base_target_scale")[0]
-            i1(lux, ln, sc)
+        val style = if (mode == "m9") {
+            val s = r.getJSONObject("stylization")
+            val styleOn = JSONObject(s.toString()).optBoolean("enable_stylization.value", false)
+            if (styleOn) {
+                val ln = arr(s, "style_base.style_base_target_lux_node")
+                val sc = arr2(s, "style_base.style_base_target_scale")[0]
+                i1(lux, ln, sc)
+            } else 1.0
         } else 1.0
-        val mid = base * style
+        // tele：base × zoom_adjust_ratio（作者 ae_tele.json，日光 0.58–0.90），stylization 不参与
+        val zoomRatio = if (mode == "tele") {
+            val zn = arr(m, "base_target_by_lux.base_target_zoom_node")
+            val zr = arr2(m, "base_target_by_lux.base_target_zoom_adjust_ratio")
+            val ln = arr(m, "base_target_by_lux.base_target_lux_node")
+            if (zn.isNotEmpty() && zr.isNotEmpty() && ln.isNotEmpty() &&
+                zr.size == zn.size && zr[0].size == ln.size) {
+                // ratio 是 zoom × lux 的二维表：先按 lux 对每行插值，再按 zoom 在行间插值
+                val perZoom = DoubleArray(zn.size) { i1(lux, ln, zr[it]) }
+                i1(OPTICAL_ZOOM, zn, perZoom)
+            } else 1.0
+        } else 1.0
+        val mid = base * style * zoomRatio
 
         // ---- 收敛：中心加权亮度(E) == mid ----
         val wl1 = weightedLuma(blocks, 1.0, lux, r)
@@ -105,7 +138,10 @@ object M9Ae {
         val cap = i1(lux, arr(d, "normal_drc_ctrl.nor_drc_lux_node"),
             arr2(d, "normal_drc_ctrl.max_drc_gain")[0])
         val adrc = (e / Math.max(eShort, 1e-9)).coerceIn(1.0, cap)
+        val eShortRaw = eShort
         eShort = e / adrc
+        DiagLog.w(TAG, "AE 中间 wl1=%.2f e=%.4f eShortRaw=%.4f brightAvg=%.2f ref=%.2f dr=%.2f cap=%.2f".format(
+            wl1, e, eShortRaw, brightAvg, ref, dr, cap))
 
         return AEResult(lux, wl1, dr, base, style, mid, e, brightAvg, ref, eShort, adrc)
     }
@@ -128,7 +164,7 @@ object M9Ae {
                 val x0 = bx * bw
                 val x1 = x0 + bw
                 for (y in y0 until y1) {
-                    var o = y * stride + x0 * 6
+                    var o = 8 + y * stride + x0 * 6
                     for (x in x0 until x1) {
                         val r = (bb.getShort(o).toInt() and 0xFFFF) / 65535.0
                         val g = (bb.getShort(o + 2).toInt() and 0xFFFF) / 65535.0
@@ -148,7 +184,7 @@ object M9Ae {
         var k = 0
         var y = 0
         while (y < h) {
-            var o = y * stride
+            var o = 8 + y * stride
             var x = 0
             while (x < w) {
                 val r = (bb.getShort(o).toInt() and 0xFFFF) / 65535.0
@@ -178,7 +214,10 @@ object M9Ae {
 
     private fun weightedLuma(blocks: DoubleArray, exposure: Double, lux: Double, r: JSONObject): Double {
         val t = r.getJSONObject("luma")
-        val tbl = arr2(t, "weight_luma_calculation.center_wghted_mtr_tbl")
+        // 该表是 256 个值的一维数组（16×16 行优先展平），不能用 arr2
+        val tbl = arr(t, "weight_luma_calculation.center_wghted_mtr_tbl")
+        // 作者 _weighted_luma：只有 enable_bright_weight 为真才应用亮部降权（本表无此键 → 关闭）
+        val enableBright = t.optBoolean("weight_luma_calculation.enable_bright_weight.value", false)
         val ln = arr(t, "weight_luma_calculation.lux_node")
         val bs = i1(lux, ln, arr(t, "weight_luma_calculation.bright_start"))
         val be = i1(lux, ln, arr(t, "weight_luma_calculation.bright_end"))
@@ -187,8 +226,11 @@ object M9Ae {
         var den = 0.0
         for (i in 0 until 256) {
             val b = blocks[i] * exposure
-            val ramp = ((b - bs) / Math.max(be - bs, 1e-6)).coerceIn(0.0, 1.0)
-            val w = tbl[i / 16][i % 16] * (1.0 + (bwk - 1.0) * ramp)
+            val w0 = if (i < tbl.size) tbl[i] else 1.0
+            val w = if (enableBright) {
+                val ramp = ((b - bs) / Math.max(be - bs, 1e-6)).coerceIn(0.0, 1.0)
+                w0 * (1.0 + (bwk - 1.0) * ramp)
+            } else w0
             num += w * b
             den += w
         }

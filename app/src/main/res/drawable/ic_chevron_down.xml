@@ -1,15 +1,14 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 下滑箭头（收起面板）：圆头细线，比字符 "⌄" 精致 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="22dp"
-    android:height="22dp"
+    android:width="16dp"
+    android:height="16dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- 展开/收起 chevron（分类行尾展开钮）：圆头描边，与导入/导出同套图标语言 -->
     <path
-        android:pathData="M7,10 L12,15 L17,10"
-        android:strokeColor="#B3FFFFFF"
-        android:strokeWidth="2"
+        android:pathData="M6,9.5 L12,15.5 L18,9.5"
+        android:strokeWidth="2.2"
+        android:strokeColor="#E8E8EA"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:fillColor="#00000000" />
+        android:fillType="nonZero" />
 </vector>

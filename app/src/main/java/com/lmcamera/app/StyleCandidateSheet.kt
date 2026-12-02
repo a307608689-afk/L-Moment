@@ -37,13 +37,13 @@ object StyleCandidateSheet {
         }
         root.addView(TextView(activity).apply {
             text = "选择色彩倾向"
-            setTextColor(Color.parseColor("#F5F5F7"))
+            setTextColor(LmTheme.textPrimary(activity))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         })
         root.addView(TextView(activity).apply {
             text = "参考图里有 ${items.size} 种不同的色彩倾向，选一个最接近你想要的"
-            setTextColor(Color.parseColor("#9A9AA0"))
+            setTextColor(LmTheme.textSecondary(activity))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(0, dp(activity, 4), 0, dp(activity, 14))
         })
@@ -57,7 +57,7 @@ object StyleCandidateSheet {
                 setPadding(dp(activity, 6), dp(activity, 6), dp(activity, 6), dp(activity, 6))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(activity, 12).toFloat()
-                    setColor(Color.parseColor("#1C1C1E"))
+                    setColor(LmTheme.surface(activity))
                     setStroke(dp(activity, 2), Color.TRANSPARENT)
                 }
                 setOnClickListener {
@@ -73,7 +73,7 @@ object StyleCandidateSheet {
             card.addView(img, LinearLayout.LayoutParams(dp(activity, 136), dp(activity, 136)))
             card.addView(TextView(activity).apply {
                 text = item.label
-                setTextColor(Color.parseColor("#F5F5F7"))
+                setTextColor(LmTheme.textPrimary(activity))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 gravity = Gravity.CENTER
                 setPadding(0, dp(activity, 6), 0, 0)
@@ -81,7 +81,7 @@ object StyleCandidateSheet {
             if (!item.deltaE.isNaN()) {
                 card.addView(TextView(activity).apply {
                     text = if (i == 0) "参考均值" else "ΔE ${"%.1f".format(item.deltaE)}"
-                    setTextColor(Color.parseColor("#8E8E93"))
+                    setTextColor(LmTheme.textSecondary(activity))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
                 })
             }
@@ -98,7 +98,7 @@ object StyleCandidateSheet {
             cards.forEachIndexed { k, c ->
                 (c.background as? GradientDrawable)?.setStroke(
                     dp(activity, 2),
-                    if (k == i) Color.parseColor("#0A84FF") else Color.TRANSPARENT
+                    if (k == i) LmTheme.primaryOn(activity) else Color.TRANSPARENT
                 )
             }
         }
@@ -109,6 +109,7 @@ object StyleCandidateSheet {
         dialog.setOnDismissListener {
             if (!picked) onCancel()
         }
+        dialog.window?.setDimAmount(0f)   // 用户定稿：去掉背后黑遮罩
         dialog.show()
     }
 

@@ -24,6 +24,8 @@ class DngTags(private val b: ByteArray) {
         const val FOCAL_35MM = 0xA405
         const val BASELINE_EXPOSURE = 0xC62A
         const val AS_SHOT_NEUTRAL = 0xC628
+        /** 相机实测的场景白平衡增益（AsShotNeutral 无效时用它） */
+        const val ANALOG_BALANCE = 0xC627
         const val COLOR_MATRIX1 = 0xC621
         const val COLOR_MATRIX2 = 0xC622
         const val CALIB_ILLUM1 = 0xC65A

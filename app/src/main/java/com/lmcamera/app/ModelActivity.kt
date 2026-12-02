@@ -13,6 +13,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.GridLayout
 import android.widget.ImageView
@@ -53,15 +54,18 @@ class ModelActivity : AppCompatActivity() {
         /** 进来即弹「新建」对话框：主界面「我的色彩」新建卡直达 */
         const val EXTRA_AUTO_CREATE = "extra_auto_create"
 
-        private const val BG = 0xFF0E0E0F.toInt()
-        private const val CARD_BG = 0xFF1C1C1E.toInt()
-        private const val TEXT = 0xFFFFFFFF.toInt()
-        private const val TEXT_DIM = 0xFF8E8E93.toInt()
-        private const val ACCENT = 0xFFFF453A.toInt()
+        // （B4）配色常量已移为实例级主题色（见类内 BG/CARD_BG/TEXT/TEXT_DIM/ACCENT）
     }
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // B4 主题化：原 companion 常量改为实例级实时取色（深浅两档）
+    private val BG get() = LmTheme.bg(this)
+    private val CARD_BG get() = LmTheme.surface(this)
+    private val TEXT get() = LmTheme.textPrimary(this)
+    private val TEXT_DIM get() = LmTheme.textSecondary(this)
+    private val ACCENT get() = LmTheme.primaryOn(this)
 
     private lateinit var grid: GridLayout
     private lateinit var emptyHint: TextView
@@ -81,8 +85,17 @@ class ModelActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FormFactor.applyOrientation(this) // 手机/折叠态锁竖屏，平板与折叠展开自由
         manageId = intent?.getStringExtra(EXTRA_MANAGE_ID)
+        // 状态栏/导航栏跟随主题底色与图标深浅（独立 Activity 主题钉死 Dark，不设则黑底白图标）
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
         window.statusBarColor = BG
+        window.navigationBarColor = BG
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !LmTheme.isDark(this@ModelActivity)
+            isAppearanceLightNavigationBars = !LmTheme.isDark(this@ModelActivity)
+        }
         setContentView(buildRoot())
         rebuild()
         // 「我的色彩」新建卡直达：落地即弹新建（选择模式下建完自动选中返回，见 createModel）
@@ -105,7 +118,8 @@ class ModelActivity : AppCompatActivity() {
     private fun buildRoot(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
+            // T8 全局玻璃底座：模糊快照铺底 + 平面 tint；无快照回退实底
+            LmTheme.glassSurfaceBg(this@ModelActivity)?.let { background = it } ?: setBackgroundColor(BG)
             fitsSystemWindows = true
         }
 
@@ -197,7 +211,7 @@ class ModelActivity : AppCompatActivity() {
             // 圆角与卡片同心：外圆 dp(12) 减去内缩 dp(6)。背景本身带圆角，clipToOutline
             // 才能把 CENTER_CROP 的图一起裁圆；用 ColorDrawable（setBackgroundColor）
             // 的 outline 是直角，裁了也没效果。
-            background = roundedRect(0xFF232326.toInt(), dp(6).toFloat())
+            background = roundedRect(CARD_BG, dp(6).toFloat())
             clipToOutline = true
             setImageBitmap(ColorShareImport.loadThumb(this@ModelActivity, def.id))
         }
@@ -248,16 +262,15 @@ class ModelActivity : AppCompatActivity() {
 
     private fun askCreate() {
         if (creating) { toast("正在生成模型，请稍候"); return }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("新建模型色彩")
-            .setMessage(
+        LmDialog.builder(this)
+            .title("新建模型色彩")
+            .message(
                 "选择 1~${ModelPool.MAX_BATCH} 张你喜欢的成片作为参考。会先中和每张图的光源色温与曝光，" +
                     "再拟合它相对原片的色彩倾向，蒸馏成一套固定色彩。\n\n" +
                     "重复的照片会自动跳过；参考图本身不会被保存，只留统计量与 240px 缩略图（用于之后重新生成）；" +
                     "同样的模型可以反复套用、随时增强（累计上限 ${ModelPool.MAX_TOTAL} 张）。"
             )
-            .setPositiveButton("选择参考图") { _, _ -> pickRefs.launch("image/*") }
-            .setNegativeButton("取消", null)
+            .positive("选择参考图") { pickRefs.launch("image/*"); true }
             .show()
     }
 
@@ -286,13 +299,12 @@ class ModelActivity : AppCompatActivity() {
             )
             addView(tvProgress)
         }
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle("生成模型")
-            .setView(box)
-            .setNegativeButton("取消") { _, _ -> createCanceled = true }
-            .setCancelable(false)
-            .create()
-        dialog.show()
+        val dialog = LmDialog.builder(this)
+            .title("生成模型")
+            .view(box)
+            .cancelable(false)
+            .negative("取消") { createCanceled = true }
+            .show()
 
         executor.execute {
             val seeds = ArrayList<RefSeed>()
@@ -514,9 +526,9 @@ class ModelActivity : AppCompatActivity() {
 
     private fun showManage(styleId: String) {
         val def = CustomStyleStore.byId(styleId) ?: run { toast("该模型已不存在"); return }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(def.name)
-            .setItems(arrayOf("查看参考图 / 版本", "重命名", "删除模型")) { _, which ->
+        LmDialog.builder(this)
+            .title(def.name)
+            .items(arrayOf("查看参考图 / 版本", "重命名", "删除模型")) { which ->
                 when (which) {
                     0 -> openDetail(def.id)
                     1 -> askRename(def)
@@ -537,25 +549,29 @@ class ModelActivity : AppCompatActivity() {
             setPadding(dp(24), dp(8), dp(24), 0)
             addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("重命名")
-            .setView(box)
-            .setPositiveButton("保存") { _, _ ->
+        LmDialog.builder(this)
+            .title("重命名")
+            .view(box)
+            .positive("保存") {
                 val name = input.text?.toString()?.trim().orEmpty()
-                if (name.isEmpty()) { toast("名称不能为空"); return@setPositiveButton }
-                def.name = name.take(12)
-                CustomStyleStore.put(this, def)
-                rebuild()
+                if (name.isEmpty()) {
+                    toast("名称不能为空")
+                    false
+                } else {
+                    def.name = name.take(12)
+                    CustomStyleStore.put(this, def)
+                    rebuild()
+                    true
+                }
             }
-            .setNegativeButton("取消", null)
             .show()
     }
 
     private fun askDelete(def: CustomStyleDef) {
-        MaterialAlertDialogBuilder(this)
-            .setTitle("删除「${def.name}」？")
-            .setMessage("会同时删除它的 LUT、颜色快照、A 路线参数与参考图统计量，已导出的照片不受影响。")
-            .setPositiveButton("删除") { _, _ ->
+        LmDialog.builder(this)
+            .title("删除「${def.name}」？")
+            .message("会同时删除它的 LUT、颜色快照、A 路线参数与参考图统计量，已导出的照片不受影响。")
+            .positive("删除") {
             val dir = AlexaLut.customDir(this)
             def.versions.forEach { v ->
                 if (v.lutFile.isNotEmpty()) {
@@ -573,8 +589,8 @@ class ModelActivity : AppCompatActivity() {
                 toast("已删除「${def.name}」")
                 if (manageId == def.id) manageId = null
                 rebuild()
+                true
             }
-            .setNegativeButton("取消", null)
             .show()
     }
 

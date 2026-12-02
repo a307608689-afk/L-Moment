@@ -79,6 +79,8 @@ object M9OrtFallback {
         warmth: Float = 0.3f,
         warmBin: String = "lm_filter_param_m9_snapshot.bin",
     ): ByteArray? {
+        // 线程亲和性批：推理段绑大核（同 M9Distill.run 口径）
+        val aff = CpuAffinity.bind()
         return try {
             val t0 = System.currentTimeMillis()
             val hash = crc32(jpeg)
@@ -103,6 +105,8 @@ object M9OrtFallback {
         } catch (t: Throwable) {
             DiagLog.e(TAG, "降级链失败，回落纯 LUT", t)
             null
+        } finally {
+            CpuAffinity.restore(aff)
         }
     }
 
@@ -318,22 +322,28 @@ object M9OrtFallback {
         inH: Int,
         inW: Int
     ): FloatArray? {
-        rgbFb.rewind()
-        maskFb.rewind()
-        val rgbT = OnnxTensor.createTensor(e, rgbFb, longArrayOf(1, 3, inH.toLong(), inW.toLong()))
-        val maskT = OnnxTensor.createTensor(e, maskFb, longArrayOf(1, 1, inH.toLong(), inW.toLong()))
-        var arr: FloatArray? = null
-        rgbT.use { tRgb ->
-            maskT.use { tMask ->
-                sess.run(mapOf("rgb" to tRgb, "mask" to tMask)).use { res ->
-                    val fb = (res[0] as OnnxTensor).floatBuffer
-                    val a = FloatArray(fb.remaining())
-                    fb.get(a)
-                    arr = a
+        // 线程亲和性批：ORT 推理段绑大核（M9Perfect 完美档与条带链共用本方法，一处包裹全覆盖）
+        val aff = CpuAffinity.bind()
+        try {
+            rgbFb.rewind()
+            maskFb.rewind()
+            val rgbT = OnnxTensor.createTensor(e, rgbFb, longArrayOf(1, 3, inH.toLong(), inW.toLong()))
+            val maskT = OnnxTensor.createTensor(e, maskFb, longArrayOf(1, 1, inH.toLong(), inW.toLong()))
+            var arr: FloatArray? = null
+            rgbT.use { tRgb ->
+                maskT.use { tMask ->
+                    sess.run(mapOf("rgb" to tRgb, "mask" to tMask)).use { res ->
+                        val fb = (res[0] as OnnxTensor).floatBuffer
+                        val a = FloatArray(fb.remaining())
+                        fb.get(a)
+                        arr = a
+                    }
                 }
             }
+            return arr
+        } finally {
+            CpuAffinity.restore(aff)
         }
-        return arr
     }
 
     internal fun styletransSession(app: Context): OrtSession? {

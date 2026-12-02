@@ -30,6 +30,25 @@ object M9Tuning {
         "tmc202_sw_v2" to arrayOf("drc", "gain", "lux")
     )
 
+    /**
+     * tele / tele_normal 的层布局与 main 不同（作者 m9/tuning.py 的 LEVEL_VARS_BY_TAG）。
+     * tele 多了 `zoom`（连续光学比，固定 4.0）；tele_normal 仅 cc15 有独立布局，其余 module
+     * 回落到 [LEVEL_VARS]（作者调用方也只在该 tag 下查 cc15）。
+     */
+    private val LEVEL_VARS_BY_TAG = mapOf(
+        "tele" to mapOf(
+            "gamma152_ipe_v2" to arrayOf("drc", "gain", "one", "lux", "one"),
+            "cc15_ipe_v2" to arrayOf("one", "one", "one", "lux", "cct", "one"),
+            "cv122_ipe_v2" to arrayOf("one", "gain", "lux", "cct"),
+            "tdl13_ipe_v2" to arrayOf("one", "one", "flag", "lux", "cct", "zoom"),
+            "ltm21_ipe_v2" to arrayOf("drc", "gain", "lux", "zoom"),
+            "tmc202_sw_v2" to arrayOf("drc", "gain", "lux", "zoom")
+        ),
+        "tele_normal" to mapOf(
+            "cc15_ipe_v2" to arrayOf("drc", "one", "one", "lux", "cct", "zoom")
+        )
+    )
+
     private const val OPTICAL_ZOOM = 4.0
     private const val GAMMA_N = 257
 
@@ -78,8 +97,11 @@ object M9Tuning {
                     hit = Region(s, e, if (k < path.length() - 1) ArrayList<Region>() else values)
                     node.add(hit)
                 }
-                @Suppress("UNCHECKED_CAST")
-                node = hit.child as MutableList<Region>
+                // 最后一层的 child 是 FloatArray 叶节点，不能再往下 cast
+                if (k < path.length() - 1) {
+                    @Suppress("UNCHECKED_CAST")
+                    node = hit.child as MutableList<Region>
+                }
             }
         }
         return root
@@ -104,7 +126,8 @@ object M9Tuning {
      */
     fun lookup(tag: String, module: String, drc: Double = 1.0, gain: Double = 1.0,
                lux: Double = 300.0, cct: Double = 5000.0, flag: Double = 0.0): FloatArray {
-        val lv = LEVEL_VARS[module] ?: throw IllegalArgumentException("未知模块 $module")
+        val lv = LEVEL_VARS_BY_TAG[tag]?.get(module) ?: LEVEL_VARS[module]
+            ?: throw IllegalArgumentException("未知模块 $module")
         val m = mapOf("drc" to drc, "gain" to gain, "lux" to lux, "cct" to cct,
             "flag" to flag, "zoom" to OPTICAL_ZOOM)
         val vals = DoubleArray(lv.size) { if (lv[it] == "one") 0.5 else (m[lv[it]] ?: 0.5) }

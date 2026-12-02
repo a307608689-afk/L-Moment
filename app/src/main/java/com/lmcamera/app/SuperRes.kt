@@ -65,7 +65,8 @@ object SuperRes {
         } catch (t: Throwable) {
             DiagLog.w("SuperRes", "NNAPI unavailable: ${t.message}")
         }
-        if (SuperResConfig.INTRA_OP_THREADS > 0) opt.setIntraOpNumThreads(SuperResConfig.INTRA_OP_THREADS)
+        // 线程亲和性批：跟随 OrtThreads 口径（大核数/旧口径），SuperResConfig.INTRA_OP_THREADS 退役
+        opt.setIntraOpNumThreads(OrtThreads.pick())
         session = e.createSession(bytes, opt)
         sessionAsset = asset
         if (!fast) {
@@ -94,6 +95,16 @@ object SuperRes {
      * fast=true 走 SPAN 快速模型（无 mask 输入）。返回的 Bitmap 尺寸 = 输入的 2 倍。
      */
     fun upscale(context: Context, src: Bitmap, fast: Boolean, onProgress: (Int) -> Unit): Bitmap {
+        // 线程亲和性批：tile 推理段绑大核（同 OrtThreads 口径）
+        val aff = CpuAffinity.bind()
+        try {
+            return upscaleInner(context, src, fast, onProgress)
+        } finally {
+            CpuAffinity.restore(aff)
+        }
+    }
+
+    private fun upscaleInner(context: Context, src: Bitmap, fast: Boolean, onProgress: (Int) -> Unit): Bitmap {
         val sess = obtainSession(context, fast)
         val w = src.width
         val h = src.height
@@ -121,7 +132,7 @@ object SuperRes {
         var inferMsTotal = 0L
         var inferMsMax = 0L
 
-        // GPU 通道（设置页开关，默认关）：只对快速档（纯卷积 SPAN）启用。
+        // GPU 通道（设置页开关，默认开）：只对快速档（纯卷积 SPAN）启用。
         // SwinIR 每块要喂 [1024,64,64] 的注意力掩码（16MB），Vulkan 上的布局转换会吃掉收益。
         val gpuModel = if (fast) GpuNet.Model.SPAN_X2 else null
         var useGpu = gpuModel != null && GpuNet.isEnabled(context) &&

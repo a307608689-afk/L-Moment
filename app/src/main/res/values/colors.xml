@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#1D1D1D</color>
+    <color name="ic_launcher_background">#FFFFFF</color>
     <color name="accent_red">#C8102E</color>
+    <!-- 启动窗/窗口首帧底色（浅色档）。深色档由 values-night 同名资源覆盖。
+         冷启动画面（splash）由系统按主题静态生成，App 代码管不到，只能跟系统深浅色走；
+         手动深色档与系统相反时会有一次色变（系统自带淡出），属已知限制。 -->
+    <color name="window_bg">#FFF2F4F7</color>
 </resources>

@@ -120,6 +120,9 @@ public final class AlexaLut {
     public static final String LUT_R_STREET = "lut_r_street.bin";
     /** assets 内置：R 色彩 Cross 2 交叉冲洗品黄变体（65³）。 */
     public static final String LUT_R_CROSS2 = "lut_r_cross2.bin";
+    /** assets 内置：GR III「青绿街拍 · 低饱和白肤」（65³，解析式烘焙 gr3_work/gr3_bake.py；
+     *  必须在 alignExposure 校准之后施加，见 ColorEngine.applyGrStyle）。 */
+    public static final String LUT_GR3 = "lut_gr3.bin";
 
     /** 自定义 LUT 引用前缀：{@code file:<name>} → filesDir/luts/<name>。 */
     public static final String FILE_PREFIX = "file:";
@@ -226,7 +229,13 @@ public final class AlexaLut {
             return false;
         }
         try {
-            applyLut(bmp, lut);
+            // 线程提速方案 A：单线程像素循环绑 prime 核
+            long affSaved = com.lmcamera.app.CpuAffinity.bindBest();
+            try {
+                applyLut(bmp, lut);
+            } finally {
+                com.lmcamera.app.CpuAffinity.restore(affSaved);
+            }
             return true;
         } catch (Throwable t) {
             com.lmcamera.app.DiagLog.e("LMAlexaLut", "applyInPlace 异常 ref=" + ref, t);

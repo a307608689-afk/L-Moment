@@ -30,14 +30,6 @@ import java.util.Locale
  */
 object VersionHistorySheet {
 
-    private const val BG = 0xFF232326.toInt()
-    private const val ROW_SELECTED = 0xFF2C2C2F.toInt()
-    private const val TEXT_PRIMARY = 0xFFFFFFFF.toInt()
-    private const val TEXT_ROW = 0xFFC7C7CC.toInt()
-    private const val TEXT_SECONDARY = 0xFF8E8E93.toInt()
-    private const val BTN_SECONDARY = 0xFF3A3A3C.toInt()
-    private const val ACCENT = 0xFFFF453A.toInt()
-
     fun show(
         activity: Activity,
         def: CustomStyleDef,
@@ -47,6 +39,15 @@ object VersionHistorySheet {
         val current = CustomStyleStore.currentVersion(def) ?: return
         val density = activity.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
+
+        // B4 token：深浅两档实时取色（原 object 级常量色已删除）
+        val BG = LmTheme.bg(activity)
+        val ROW_SELECTED = LmTheme.selectedTint(activity)
+        val TEXT_PRIMARY = LmTheme.textPrimary(activity)
+        val TEXT_ROW = LmTheme.textSecondary(activity)
+        val TEXT_SECONDARY = LmTheme.textTertiary(activity)
+        val BTN_SECONDARY = LmTheme.surface(activity)
+        val ACCENT = LmTheme.primaryOn(activity)
 
         val versions = def.versions.reversed()
         var selected: StyleVersion = current
@@ -141,7 +142,7 @@ object VersionHistorySheet {
             textSize = 15f
             gravity = Gravity.CENTER
             isClickable = true
-            setTextColor(if (primary) Color.WHITE else TEXT_ROW)
+            setTextColor(if (primary) TEXT_PRIMARY else TEXT_ROW)
             background = rounded(if (primary) ACCENT else BTN_SECONDARY, dp(22))
         }
 
@@ -213,6 +214,7 @@ object VersionHistorySheet {
         }
 
         refresh()
+        dialog.window?.setDimAmount(0f)   // 用户定稿：去掉背后黑遮罩
         dialog.show()
     }
 

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 导入扫描光带：两端透明的细白线 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="0"
+        android:centerColor="#E6FFFFFF"
+        android:endColor="#00FFFFFF"
+        android:startColor="#00FFFFFF"
+        android:type="linear" />
+</shape>

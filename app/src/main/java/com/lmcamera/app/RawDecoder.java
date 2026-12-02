@@ -29,6 +29,13 @@ public final class RawDecoder {
     public static native int[] nativeDecodeWithThr(byte[] data, float autoBrightThr);
 
     /**
+     * 线性解码（OffLineM9 前段输入）。`fastPreview=true` 时用 bilinear demosaic（预览专用，
+     * 提速 ~3 倍、画质略降）；成片必须传 false，保持 AHD 与既有结果逐字节一致。
+     */
+    public static native java.nio.ByteBuffer nativeDecodeLinear(byte[] data, double[] wbMul,
+                                                                boolean half, boolean fastPreview);
+
+    /**
      * 提取 RAW 内嵌的厂商预览图（JPEG 字节，厂商 ISP 渲染，色彩最准确）。
      *
      * @return JPEG 字节；失败或无预览返回 null
@@ -45,7 +52,7 @@ public final class RawDecoder {
      * @return direct ByteBuffer：前 8 字节为 int w、int h，随后 w*h*3 个 u16（RGB 交错，
      *         本机字节序）；失败返回 null。<b>用完必须调用 {@link #nativeFreeLinear} 释放</b>。
      */
-    public static native java.nio.ByteBuffer nativeDecodeLinear(byte[] data, double[] wbMul, boolean half);
+
 
     /**
      * 线性 sRGB 解码（RAW 自适应曲线前段）：16bit 线性、sRGB、相机白平衡，
@@ -69,6 +76,23 @@ public final class RawDecoder {
     public static native java.nio.ByteBuffer nativeDecodeLinearSrgbEx(
             byte[] data, int highlight, float amt);
 
+    /**
+     * 绑定当前线程到 mask 指定的 CPU 集合（bit i = cpu i），线程亲和性批（CpuAffinity）。
+     *
+     * @return 绑定前的旧掩码；绑定失败返回 -1
+     */
+    public static native long cpuAffinityBind(long mask);
+
     /** 释放 nativeDecodeLinear 返回的堆外缓冲。 */
     public static native void nativeFreeLinear(java.nio.ByteBuffer buffer);
+
+    /**
+     * 分配 malloc 堆外缓冲（仅字节容量，无格式约定），与 nativeDecodeLinear 同一所有权体系：
+     * 返回值必须且只能由 {@link #nativeFreeLinear} 释放。
+     * half 兜底降采样（downsampleLinear2x）用它分配——此前用 allocateDirect 的缓冲归 Java GC 管，
+     * 进 PreviewLinearCache 后逐出时被 nativeFreeLinear 非法释放（SIGABRT，2026-12-01 修复）。
+     *
+     * @return direct ByteBuffer（本机字节序由调用方 order()）；分配失败返回 null
+     */
+    public static native java.nio.ByteBuffer nativeAllocLinear(int bytes);
 }

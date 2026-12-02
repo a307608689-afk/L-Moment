@@ -19,7 +19,8 @@ import kotlin.concurrent.thread
  * 任务本体在各自单例执行，服务只负责锚定生命周期与通知更新。
  * 三种模式共用本服务：
  *   - 超分（pendingPerfect=false）：光学/快速超分 ×2，完成后自动导出
- *   - 完美（pendingPerfect=true）：OffLineM9 后段全量，完成后不自动导出
+ *   - 完美（pendingPerfect=true）：OffLineM9 后段全量，PERFECT_M9 完成即自动保存
+ *     （保存失败才提示手动导出，见 [buildDoneNotification] 的三态文案）
  *   - 全像素导出（[ACTION_EXPORT]）：200MP 条带导出，任务在 MainActivity 线程池，
  *     服务额外持 PARTIAL_WAKE_LOCK，息屏/切后台后 CPU 不被挂起
  */
@@ -36,6 +37,13 @@ class SuperResService : Service() {
 
         /** 全像素导出模式：只需要前台优先级 + 进度通知 + 唤醒锁 */
         const val ACTION_EXPORT = "com.lmcamera.app.action.FULL_EXPORT"
+
+        /** 极致一瞬模式：前台优先级 + 进度通知 + 唤醒锁，任务本体在 ExtremeMomentProcessor */
+        const val ACTION_EXTREME = "com.lmcamera.app.action.EXTREME"
+
+        private const val CHANNEL_ID_EXTREME = "extreme_moment"
+        private const val FG_ID_EXTREME = 2021
+        private const val DONE_ID_EXTREME = 2022
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -44,6 +52,7 @@ class SuperResService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_EXPORT) return startExportMode()
+        if (intent?.action == ACTION_EXTREME) return startExtremeMode()
 
         val perfect = SuperResTask.pendingPerfect
         createChannel(perfect)
@@ -73,7 +82,8 @@ class SuperResService : Service() {
                         Thread.sleep(300)
                     }
                     is SuperResTask.State.Done -> {
-                        notify(buildDoneNotification(s.width, s.height, perfect), DONE_ID)
+                        notify(buildDoneNotification(s.width, s.height, perfect, s.savedName,
+                            s.style?.label), DONE_ID)
                         ServiceCompat.stopForeground(this@SuperResService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                         stopSelf()
                         return@thread
@@ -129,6 +139,100 @@ class SuperResService : Service() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
+
+    // ---- 极致一瞬模式 ----
+
+    private fun startExtremeMode(): Int {
+        createExtremeChannel()
+        startForegroundWith(buildExtremeNotification(0), FG_ID_EXTREME)
+        acquireWakeLock()
+
+        if (ExtremeMomentProcessor.state !is ExtremeMomentProcessor.State.Running) {
+            finishExtreme()
+            return START_NOT_STICKY
+        }
+
+        thread(name = "extreme-watch") {
+            var lastProgress = -1
+            var lastUpdateMs = 0L
+            while (true) {
+                when (val s = ExtremeMomentProcessor.state) {
+                    is ExtremeMomentProcessor.State.Running -> {
+                        val now = System.currentTimeMillis()
+                        if (s.totalProgress != lastProgress && now - lastUpdateMs >= 500) {
+                            lastProgress = s.totalProgress
+                            lastUpdateMs = now
+                            notify(buildExtremeNotification(s.totalProgress), FG_ID_EXTREME)
+                        }
+                        Thread.sleep(300)
+                    }
+                    is ExtremeMomentProcessor.State.Done -> {
+                        notify(buildExtremeDoneNotification(s.width, s.height), DONE_ID_EXTREME)
+                        finishExtreme()
+                        return@thread
+                    }
+                    is ExtremeMomentProcessor.State.Failed -> {
+                        notify(buildExtremeFailedNotification(s.message), DONE_ID_EXTREME)
+                        finishExtreme()
+                        return@thread
+                    }
+                    else -> {
+                        finishExtreme()
+                        return@thread
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun finishExtreme() {
+        releaseWakeLock()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun createExtremeChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val ch = NotificationChannel(
+                CHANNEL_ID_EXTREME, "极致一瞬", NotificationManager.IMPORTANCE_LOW
+            )
+            ch.description = "极致一瞬显影进度"
+            ch.setShowBadge(false)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildExtremeNotification(progress: Int): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID_EXTREME)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("极致一瞬")
+            .setContentText("显影中 $progress%")
+            .setProgress(100, progress, false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(contentIntent())
+            .build()
+
+    private fun buildExtremeDoneNotification(w: Int, h: Int): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID_EXTREME)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("极致一瞬完成")
+            .setContentText("已保存到相册 · ${w}×${h}")
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent())
+            .build()
+
+    private fun buildExtremeFailedNotification(msg: String): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID_EXTREME)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle("极致一瞬失败")
+            .setContentText(msg.take(80))
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent())
+            .build()
 
     /**
      * 部分唤醒锁：前台服务只保进程优先级，不保 CPU；屏幕熄灭后设备可能进入挂起，
@@ -212,13 +316,25 @@ class SuperResService : Service() {
             .setContentIntent(contentIntent())
             .build()
 
-    private fun buildDoneNotification(w: Int, h: Int, perfect: Boolean): Notification =
+    /**
+     * 完成通知：文案必须与实际落盘行为一致。
+     *
+     * 完美 M9（PERFECT_M9）在任务内已自动保存到相册（[SuperResTask] 的 savePerfect），
+     * 旧文案「请手动导出保存」会误导用户重复导出。savedName 非空 = 已保存；
+     * 为空 = 保存失败（权限/存储异常），此时才提示手动导出。
+     */
+    private fun buildDoneNotification(w: Int, h: Int, perfect: Boolean, savedName: String?,
+                                      label: String? = null): Notification =
         NotificationCompat.Builder(this, if (perfect) CHANNEL_ID_PERFECT else CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle(if (perfect) "完美处理完成" else "超分完成")
+            .setContentTitle(
+                if (perfect) "${label ?: "完美"} 完成" else "超分完成")
             .setContentText(
-                if (perfect) "已生成完美成片，请手动导出保存"
-                else "已放大至 ${w}×${h}，点击查看"
+                when {
+                    !perfect -> "已放大至 ${w}×${h}，点击查看"
+                    savedName != null -> "已自动保存到相册 · ${w}×${h}"
+                    else -> "已生成成片，但保存失败，请手动导出"
+                }
             )
             .setOngoing(false)
             .setAutoCancel(true)

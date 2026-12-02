@@ -35,13 +35,7 @@ import java.util.Locale
  */
 object ColorShareSheet {
 
-    private const val BG = 0xFF232326.toInt()
-    private const val CARD = 0xFF2C2C2F.toInt()
-    private const val TEXT_PRIMARY = 0xFFFFFFFF.toInt()
-    private const val TEXT_SECONDARY = 0xFF8E8E93.toInt()
-    private const val BTN_SECONDARY = 0xFF3A3A3C.toInt()
-    private const val ACCENT = 0xFFFF453A.toInt()
-    private const val DANGER = 0xFFFF6B63.toInt()
+    // （B4）配色常量已删除：show() 内按深浅档实时取色；Handle 内直接读 LmTheme
 
     /** 面板句柄：后台生成完成后由调用方回填。 */
     class Handle internal constructor(
@@ -61,7 +55,7 @@ object ColorShareSheet {
                 return
             }
             code = text
-            status.setTextColor(TEXT_SECONDARY)
+            status.setTextColor(LmTheme.textSecondary(activity))
             status.text = "轻量指令 " + sizeOf(text) + " · 复制后到微信粘贴发送"
             btnText.isEnabled = true
             btnText.alpha = 1f
@@ -75,7 +69,7 @@ object ColorShareSheet {
         private fun refuse(message: String) {
             if (dismissed) return
             code = null
-            status.setTextColor(DANGER)
+            status.setTextColor(0xFFFF6B63.toInt())   // 危险红语义，深浅同值
             status.text = message
             btnText.isEnabled = false
             btnText.alpha = 0.4f
@@ -113,6 +107,15 @@ object ColorShareSheet {
     ): Handle {
         val density = activity.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
+
+        // B4 token：深浅两档实时取色
+        val BG = LmTheme.bg(activity)
+        val CARD = LmTheme.surface(activity)
+        val TEXT_PRIMARY = LmTheme.textPrimary(activity)
+        val TEXT_SECONDARY = LmTheme.textSecondary(activity)
+        val BTN_SECONDARY = LmTheme.surface(activity)
+        val ACCENT = LmTheme.primaryOn(activity)
+        val DANGER = 0xFFFF6B63.toInt()
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -214,7 +217,7 @@ object ColorShareSheet {
             textSize = 15f
             gravity = Gravity.CENTER
             isClickable = true
-            setTextColor(Color.WHITE)
+            setTextColor(TEXT_PRIMARY)   // 浅色档 surface 底上白字会隐形，走主题主文字色
             background = rounded(BTN_SECONDARY, dp(23))
             isEnabled = false
             alpha = 0.4f
@@ -270,6 +273,7 @@ object ColorShareSheet {
             btnText.alpha = 0.4f
         }
 
+        dialog.window?.setDimAmount(0f)   // 用户定稿：去掉背后黑遮罩
         dialog.show()
         return handle
     }

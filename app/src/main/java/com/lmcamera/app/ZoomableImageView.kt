@@ -32,8 +32,61 @@ class ZoomableImageView @JvmOverloads constructor(
     var onCompareExit: (() -> Unit)? = null
     private var comparing = false
 
+    /** 显示位图变化回调（玻璃模糊底图快照触发用；任意 setImageBitmap/ImageDrawable 路径单点覆盖） */
+    var onBitmapChanged: ((Bitmap?) -> Unit)? = null
+    private var lastReportedBitmap: Bitmap? = null
+
+    /**
+     * 放大态变化回调（用户定稿 2026-11-30）：进入/退出放大态时触发（去重），
+     * 宿主按此显隐叠在照片上的小件（色彩小字放大时隐藏）。
+     */
+    var onZoomStateChanged: ((Boolean) -> Unit)? = null
+    private var lastZoomed = false
+
+    /**
+     * 绘制矩阵变化回调（路线一：照片实时矩阵供 Compose 玻璃 backdrop 重绘）。
+     * 每次手势/缩放/平移后触发，回调里传的是当前 drawMatrix 的**副本**。
+     */
+    var onDrawMatrixChanged: ((Matrix) -> Unit)? = null
+
     var maxScale = 6f
     var doubleTapScale = 2f
+
+    /**
+     * 底部让位（px，用户定稿 01）：未放大时 Fit 基准只在「高度 − 该值」的干净区域内居中，
+     * 照片任何比例都不会伸到底部功能键下面；放大后解除限制，内容可越界被玻璃盖住。
+     */
+    var fitInsetBottom: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            updateBaseMatrix(resetZoom = false)
+        }
+
+    /**
+     * 顶部让位（px，用户定稿 2026-11-27 状态栏沉浸）：未放大时 Fit 在
+     * 「fitInsetTop .. 高度 − fitInsetBottom」的干净区内居中（照片不进状态栏区）；
+     * **放大后顶部钳制放开到屏幕顶**——照片可拖进状态栏区域（透明沉浸）。
+     */
+    var fitInsetTop: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            updateBaseMatrix(resetZoom = false)
+        }
+
+    /**
+     * Fit 让位的额外底部（px，用户定稿 2026-11-30 色彩小字避让）：只计入**未放大 Fit/居中**
+     * 的干净区下界（照片初始态让出小字位置，小字落进照片下方空白），**不影响放大钳制下界**
+     * ——放大后照片仍可盖到 fitInsetBottom（功能区上缘），覆盖已隐藏的小字区。
+     * 放大态下本值变化不重算 baseMatrix（避免放大显示突变），缩回未放大时再生效。
+     */
+    var extraFitInsetBottom: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!isZoomed()) updateBaseMatrix(resetZoom = false)
+        }
 
     private val mValues = FloatArray(9)
     private val baseMatrix = Matrix()      // fitCenter：位图适配视图
@@ -65,6 +118,8 @@ class ZoomableImageView @JvmOverloads constructor(
 
                 override fun onScaleEnd(d: ScaleGestureDetector) {
                     setLayerType(View.LAYER_TYPE_NONE, null)
+                    // 手势结束：一次性钳制（捏合过程中不钳制，避免与缩放锚点打架导致上下抖动）
+                    applyMatrix()
                 }
 
                 override fun onScale(d: ScaleGestureDetector): Boolean {
@@ -77,7 +132,7 @@ class ZoomableImageView @JvmOverloads constructor(
                     if (!f.isFinite() || f <= 0f) return true
                     // 以焦点为锚：postScale 天然包含双指平移（焦点移动带动内容）
                     zoomMatrix.postScale(f, f, d.focusX, d.focusY)
-                    applyMatrix()
+                    applyMatrix(clamp = false)
                     return true
                 }
             })
@@ -165,6 +220,7 @@ class ZoomableImageView @JvmOverloads constructor(
         super.setImageBitmap(bm)
         // 同尺寸换图（滤镜/对比切换）保留缩放状态；新图（尺寸变化）自动复位
         updateBaseMatrix(resetZoom = !sameSize)
+        reportBitmapChanged()
     }
 
     override fun setImageDrawable(d: Drawable?) {
@@ -173,6 +229,15 @@ class ZoomableImageView @JvmOverloads constructor(
             prev.intrinsicWidth == d.intrinsicWidth && prev.intrinsicHeight == d.intrinsicHeight
         super.setImageDrawable(d)
         updateBaseMatrix(resetZoom = !sameSize)
+        reportBitmapChanged()
+    }
+
+    private fun reportBitmapChanged() {
+        val bm = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+        if (bm !== lastReportedBitmap) {
+            lastReportedBitmap = bm
+            onBitmapChanged?.invoke(bm)
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -186,9 +251,13 @@ class ZoomableImageView @JvmOverloads constructor(
         val dh = d.intrinsicHeight.toFloat()
         if (dw <= 0f || dh <= 0f || width <= 0 || height <= 0) return
         baseMatrix.reset()
-        val s = minOf(width / dw, height / dh)
+        // 01：Fit 只在「顶部/底部让位后」的干净区域内计算与居中（未放大不进功能键区/状态栏区）；
+        // 2026-11-30：额外让出 extraFitInsetBottom（色彩小字条），小字不压照片
+        val availTop = fitInsetTop
+        val availH = (height - fitInsetBottom - extraFitInsetBottom - fitInsetTop).coerceAtLeast(1)
+        val s = minOf(width / dw, availH / dh)
         baseMatrix.setScale(s, s)
-        baseMatrix.postTranslate((width - dw * s) / 2f, (height - dh * s) / 2f)
+        baseMatrix.postTranslate((width - dw * s) / 2f, availTop + (availH - dh * s) / 2f)
         minScale = s
         if (resetZoom) zoomMatrix.reset()
         applyMatrix()
@@ -236,12 +305,12 @@ class ZoomableImageView @JvmOverloads constructor(
     // ---- 矩阵应用与边界钳制 ----
 
     /** @return true 表示发生了边界修正（fling 据此停止） */
-    private fun applyMatrix(): Boolean {
+    private fun applyMatrix(clamp: Boolean = true): Boolean {
         drawMatrix.set(baseMatrix)
         drawMatrix.postConcat(zoomMatrix)
         var clamped = false
         val d = drawable
-        if (d != null && width > 0 && height > 0) {
+        if (clamp && d != null && width > 0 && height > 0) {
             val rect = RectF(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
             drawMatrix.mapRect(rect)
             val vw = width.toFloat(); val vh = height.toFloat()
@@ -252,12 +321,35 @@ class ZoomableImageView @JvmOverloads constructor(
                     else 0f
                 else -> (vw - rect.width()) / 2f - rect.left
             }
-            val dy = when {
-                rect.height() >= vh ->
-                    if (rect.top > 0f) -rect.top
-                    else if (rect.bottom < vh) vh - rect.bottom
-                    else 0f
-                else -> (vh - rect.height()) / 2f - rect.top
+            // 01/02（用户定稿 2026-11-26 + 2026-11-27 状态栏沉浸）：
+            // 底部钳制在「功能键区上缘」不越界；顶部未放大钳制在状态栏下缘（fitInsetTop）、
+            // **放大后放开到屏幕顶**——照片可拖进透明状态栏区域。
+            // 注意：放大判定用缩放倍数而非「照片高 vs 可用高」——横图/矮照片放大后高度
+            // 仍小于可用高，会误走居中分支被锁在状态栏下（用户反馈 bug）。
+            val availTop = fitInsetTop.toFloat()
+            // 放大钳制下界 = 功能区上缘（fitInsetBottom，不变）；未放大居中下界再让出
+            // extraFitInsetBottom（色彩小字条）——小字避让只影响初始 Fit，不影响放大态。
+            val clampBottom = vh - fitInsetBottom.toFloat()
+            val fitBottom = vh - (fitInsetBottom + extraFitInsetBottom).toFloat()
+            val availH = (fitBottom - availTop).coerceAtLeast(1f)
+            val zoomed = currentScale() > minScale * 1.05f
+            val dy = if (!zoomed) {
+                // 未放大：居中于干净区（状态栏下缘 ~ 小字条上缘）
+                availTop + (availH - rect.height()) / 2f - rect.top
+            } else {
+                // 放大：统一区间钳制——照片顶的活动范围 =
+                // [min(0, 底贴功能区时), max(0, 底贴功能区时)]：
+                // - 高照片（≥可用高）：区间为 [负值, 0]，可拖出屏幕顶（状态栏穿透），
+                //   底部越界部分被实色 chrome 盖住；
+                // - 矮照片（<可用高）：区间为 [0, 正值]，在全屏与功能区之间自由拖动，
+                //   不露上下空白。此前按方向分段的写法会把矮照片锁死在顶部造成抖动。
+                val minTop = kotlin.math.min(0f, clampBottom - rect.height())
+                val maxTop = kotlin.math.max(0f, clampBottom - rect.height())
+                when {
+                    rect.top > maxTop -> maxTop - rect.top
+                    rect.top < minTop -> minTop - rect.top
+                    else -> 0f
+                }
             }
             if (dx != 0f || dy != 0f) {
                 drawMatrix.postTranslate(dx, dy)
@@ -266,6 +358,17 @@ class ZoomableImageView @JvmOverloads constructor(
             }
         }
         imageMatrix = drawMatrix
+        // 路线一：把实时矩阵副本推给 Compose 玻璃 backdrop（照片实时透过玻璃）
+        onDrawMatrixChanged?.let { cb ->
+            val copy = Matrix(drawMatrix)
+            cb(copy)
+        }
+        // 放大态变化通知（去重；宿主按此显隐叠在照片上的小件）
+        val zoomedNow = isZoomed()
+        if (zoomedNow != lastZoomed) {
+            lastZoomed = zoomedNow
+            onZoomStateChanged?.invoke(zoomedNow)
+        }
         return clamped
     }
 
@@ -273,6 +376,9 @@ class ZoomableImageView @JvmOverloads constructor(
         drawMatrix.getValues(mValues)
         return mValues[Matrix.MSCALE_X]
     }
+
+    /** 当前是否处于放大态（供照片↔功能区/状态栏渐变过渡显隐用） */
+    fun isZoomed(): Boolean = currentScale() > minScale * 1.05f
 
     // ---- 惯性 ----
 

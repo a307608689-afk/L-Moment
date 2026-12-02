@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 系统深色档：启动窗/窗口首帧底色跟系统走，避免冷启动闪色 -->
+    <color name="window_bg">#FF000000</color>
+</resources>

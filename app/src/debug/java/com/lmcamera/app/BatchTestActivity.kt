@@ -33,8 +33,9 @@ class BatchTestActivity : Activity() {
     private var thr = 0.01f
 
     /**
-     * 解码档位：-1 = 只用 [thr]（旧行为）；0/1/2 = 与 MainActivity.decodeRaw 同分支，
-     * 即 1/2 走「线性解码 + 自适应软肩曲线」。用于新曲线的真机 A/B 复现。
+     * 解码档位：-1 = 只用 [thr]（旧行为）；0/1/2/4 = 与 MainActivity.decodeRaw 同分支，
+     * 即 1/2/4 走「线性解码 + 内嵌预览分位匹配」（4 = 智能，强度按图现算）。
+     * 用于新曲线的真机 A/B 复现与老档位哈希回归。
      */
     private var level = -1
 
@@ -46,6 +47,8 @@ class BatchTestActivity : Activity() {
         super.onCreate(savedInstanceState)
         thr = intent.getFloatExtra("thr", 0.01f)
         level = intent.getIntExtra("level", -1)
+        // 智能档：与 MainActivity 的回落口径一致（rawThr(4)=0.03），未显式给 thr 时别用 0.01 基线
+        if (level == RawToneMap.SMART_LEVEL && !intent.hasExtra("thr")) thr = 0.03f
         bandRowsReq = intent.getIntExtra("bandrows", 512)
         val rawOnly = intent.getBooleanExtra("rawonly", false)
         // 导出 16bit 线性 sRGB（w,h 头 + u16 RGB），供 PC 端做曲线/局部色调原型搜索
@@ -58,6 +61,26 @@ class BatchTestActivity : Activity() {
         JpegEnc.forceLegacy420 = intent.getBooleanExtra("legacy", false)
         // P3 A/B：质量覆盖（0 = 用各出口默认值），用于真机扫 volume/quality 曲线
         JpegEnc.qualityOverride = intent.getIntExtra("q", 0)
+        // 线程亲和性 A/B：--es aff 0|1|2（0=旧口径 min(4,cores) 不绑核；1=大核+绑核；2=大核不绑核）
+        CpuAffinity.mode = when (intent.getStringExtra("aff")?.trim() ?: "1") {
+            "0" -> 0
+            "2" -> 2
+            else -> 1
+        }
+        // 机制验证用：--ei bigthr 90 = 只把 ≥90% 最高频的核心算大核（如 prime 双核）
+        CpuAffinity.bigRatioPct = intent.getIntExtra("bigthr", 75)
+        // 方案 A A/B：--ez best false = 关闭单线程热段绑 prime（基线）
+        if (intent.hasExtra("best")) {
+            CpuAffinity.bestMode = if (intent.getBooleanExtra("best", true)) 1 else 0
+        }
+        // 同进程连续跑不同 aff 档：先释放全部 ORT 会话，保证线程数/亲和按本轮 mode 重建
+        runCatching { M9Distill.release() }
+        runCatching { M9OrtFallback.release() }
+        runCatching { Lm9Net.release() }
+        runCatching { M9Perfect.release() }
+        runCatching { SuperRes.release() }
+        runCatching { PortraitFilm.release() }
+        Log.i(tag, "CPUAFF ${CpuAffinity.describe()}")
         // C1 验收入口：条带全像素直通（可用 --es mode fullres 触发）
         val mode = intent.getStringExtra("mode") ?: ""
         // 免 UI 切换 GPU 开关（仅测试包）：--ez gpu true/false
@@ -95,6 +118,23 @@ class BatchTestActivity : Activity() {
         if (mode == "perfect") {
             val styleId = intent.getStringExtra("style") ?: "M9"
             Thread { runPerfectSuite(File(indir), File(outdir).apply { mkdirs() }, styleId, limit) }.start()
+            return
+        }
+
+        // 前段对拍：--es mode fedump [--es indir ...] [--es outdir ...] [--ez dcp false]
+        // 对 indir 内每个 RAW 跑 M9Frontend.b2y，落盘 <stem>_buf.bin / _params.json / _fe.png，供 PC 复刻对拍。
+        if (mode == "fedump") {
+            val useDcp = intent.getBooleanExtra("dcp", true)
+            Thread { runFeDumpSuite(File(indir), File(outdir).apply { mkdirs() }, limit, useDcp) }.start()
+            return
+        }
+
+        // 极致一瞬逐步探针：--es mode extreme --es indir … --es outdir … [--es color classic|test]
+        // 依次落盘 1_b2y → 2_halo → 3_sr → 4_tone → 5_vig → 6_grain，定位是哪一步变暗/偏色。
+        // --es color 指定极致一瞬色彩档（ExtremeColors），供逐档调参对拍。
+        if (mode == "extreme") {
+            val colorId = intent.getStringExtra("color") ?: "classic"
+            Thread { runExtremeProbe(File(indir), File(outdir).apply { mkdirs() }, colorId) }.start()
             return
         }
 
@@ -207,7 +247,11 @@ class BatchTestActivity : Activity() {
                                     summary.append("SKIP 未知风格 $st\n")
                                     continue
                                 }
+                                val st0 = System.currentTimeMillis()
                                 val out = ColorEngine.process(this, work, style, null)
+                                val stMs = System.currentTimeMillis() - st0
+                                Log.i(tag, "STYLE ${f.name} ${style.id} ${stMs}ms")
+                                summary.append("STYLE ${f.name} ${style.id} ${stMs}ms\n")
                                 File(outDir, "${stem}_${style.id}.jpg").writeBytes(out)
                             }
                         }
@@ -243,6 +287,152 @@ class BatchTestActivity : Activity() {
      * 关注设备日志：开关关时**不应出现任何 `GPUNET` 行**；开时应有
      * `colorfix tiles=N gpu=N cpu=0`；判负时会出现「开关已自动关闭」。
      */
+    /** 前段 dump：对每个 RAW 跑 b2y，落盘原始 buffer / chain 参数 / 前段 PNG（供 PC 复刻对拍）。 */
+    private fun runFeDumpSuite(indir: File, outdir: File, limit: Int, useDcp: Boolean) {
+        val sb = StringBuilder()
+        try {
+            val exts = setOf("dng", "nef", "cr3", "arw", "cr2", "raf", "orf", "rw2")
+            val rawFilter = java.io.FilenameFilter { _, name -> name.substringAfterLast('.', "").lowercase() in exts }
+            val files: List<File> = indir.listFiles(rawFilter)?.toList()?.sortedBy { it.name } ?: emptyList<File>()
+            sb.append("fedump in=${files.size} dcp=$useDcp\n")
+            var idx = 0
+            for (f in files) {
+                if (limit > 0 && idx >= limit) break
+                idx++
+                val t0 = System.currentTimeMillis()
+                try {
+                    val dng = f.readBytes()
+                    val prefix = File(outdir, f.nameWithoutExtension).absolutePath
+                    val fe = M9Frontend.b2y(this, dng, camera = "auto", useDcp = useDcp, dumpPrefix = prefix)
+                    if (fe == null) {
+                        sb.append("FAIL ${f.name} null\n")
+                        continue
+                    }
+                    val bmp = android.graphics.Bitmap.createBitmap(fe.argb, fe.w, fe.h,
+                        android.graphics.Bitmap.Config.ARGB_8888)
+                    File(outdir, "${f.nameWithoutExtension}_fe.png").outputStream().use {
+                        bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                    bmp.recycle()
+                    sb.append("OK ${f.name} ${System.currentTimeMillis() - t0}ms ${fe.w}x${fe.h}\n")
+                    Log.i(tag, "fedump OK ${f.name} ${System.currentTimeMillis() - t0}ms")
+                } catch (t: Throwable) {
+                    sb.append("FAIL ${f.name} $t\n")
+                    Log.e(tag, "fedump FAIL ${f.name}", t)
+                }
+            }
+        } catch (t: Throwable) {
+            sb.append("FATAL $t\n")
+        }
+        runCatching { File(outdir, "_fedump_report.txt").writeText(sb.toString()) }
+        Log.i(tag, "fedump done -> ${outdir.absolutePath}/_fedump_report.txt")
+        finish()
+    }
+
+    /** 极致一瞬逐步探针：每步落盘，定位变暗发生在哪一段（按色彩档取参）。 */
+    private fun runExtremeProbe(indir: File, outdir: File, colorId: String) {
+        val sb = StringBuilder()
+        try {
+            val profile = ExtremeColors.byId(colorId)
+            sb.append("color=${profile.id} target=${profile.target} " +
+                    "vig=${profile.vignette} grain=${profile.grain} " +
+                    "halation=${profile.halation.strength}\n")
+            val dng = indir.listFiles { _, n -> n.lowercase().endsWith(".dng") }
+                ?.sortedBy { it.name }?.firstOrNull()?.readBytes()
+            if (dng == null) {
+                sb.append("no dng\n")
+            } else {
+                val src: android.graphics.Bitmap? = when (profile.frontend) {
+                    ExtremeFrontend.DCP -> {
+                        val fe = M9Frontend.b2y(this, dng, camera = "auto", useDcp = true,
+                            target = profile.target)
+                        if (fe == null) null
+                        else android.graphics.Bitmap.createBitmap(fe.argb, fe.w, fe.h,
+                            android.graphics.Bitmap.Config.ARGB_8888)
+                    }
+                    ExtremeFrontend.DIRECT_STYLETRANS -> {
+                        val thr = profile.thr ?: SettingsStore.rawThr(this)
+                        val direct = RawDecoder.nativeDecodeWithThr(dng, thr)
+                        val b = if (direct != null && direct.size >= 3 &&
+                            direct[0] > 0 && direct[1] > 0) {
+                            android.graphics.Bitmap.createBitmap(direct, 2, direct[0],
+                                direct[0], direct[1], android.graphics.Bitmap.Config.ARGB_8888)
+                        } else null
+                        val st = b?.let { M9Perfect.styledFixed(this, it, 38, 60, 92, null) }
+                        if (b != null && st !== b) b.recycle()
+                        st?.let {
+                            val w = LegendaryPostProcessor.applyWarmLutBitmapBin(
+                                this, it, "lm_filter_param_m9_snapshot.bin", 0.6f, -0.95f, 0.3f)
+                            if (w != null && w !== it) it.recycle()
+                            w ?: it
+                        }
+                    }
+                }
+                if (src == null) {
+                    sb.append("frontend null\n")
+                } else {
+                    var bmp = src
+                    saveProbe(bmp, outdir, "1_base")
+                    sb.append("1 base ${bmp.width}x${bmp.height}\n")
+
+                    bmp = OpticsCoat.applyHalation(bmp,
+                        profile.halation.strength, profile.halation.low, profile.halation.high,
+                        profile.halation.warmR, profile.halation.warmG, profile.halation.warmB)
+                    saveProbe(bmp, outdir, "2_halo")
+
+                    val sr = SuperRes.upscale(this, bmp, true) { }
+                    saveProbe(sr, outdir, "3_sr")
+                    sb.append("3 sr ${sr.width}x${sr.height}\n")
+
+                    val toned = ExtremeMomentProcessor.applyTone(sr, profile.tone)
+                    saveProbe(toned, outdir, "4_tone")
+
+                    // 额外色彩（GR 青绿 / GR 黑白）；契约：返回值 !== 输入时输入需回收
+                    val extra = ExtremeColors.applyExtraTone(this, toned, profile)
+                    if (extra !== toned) toned.recycle()
+                    saveProbe(extra, outdir, "4b_extra")
+
+                    val vig = ExtremeMomentProcessor.applyVignette(extra, profile.vignette)
+                    saveProbe(vig, outdir, "5_vig")
+
+                    val grained = ExtremeMomentProcessor.applyGrain(vig, profile.grain)
+                    saveProbe(grained, outdir, "6_grain")
+
+                    // 7) 曝光/白平衡校准 + 直方图匹配（成片链 5.8 步，此前探针不含；
+                    //    黑白档 profile.isBw=true 应跳过 R/B 增益 → 输出保持真灰度）
+                    val leveled = ColorEngine.alignExposure(this, grained, dng,
+                        null, profile.isBw)
+                    saveProbe(leveled, outdir, "7_cal")
+                    sb.append("7 cal bw=${profile.isBw}\n")
+
+                    // 8) 风格 LUT（5.9 步：校准后施加；GR3 档的青绿签名在这里，7_cal 时还没有）
+                    if (profile.styleLut != null) {
+                        val s = leveled.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+                        if (com.codex.lmapp.AlexaLut.applyInPlace(this, s, profile.styleLut)) {
+                            saveProbe(s, outdir, "8_style")
+                            sb.append("8 style ${profile.styleLut}\n")
+                        } else {
+                            s.recycle()
+                            sb.append("8 style ${profile.styleLut} LOAD-FAIL\n")
+                        }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            sb.append("FATAL $t\n")
+        }
+        runCatching { File(outdir, "_extreme_probe.txt").writeText(sb.toString()) }
+        finish()
+    }
+
+    private fun saveProbe(b: android.graphics.Bitmap, dir: File, name: String) {
+        runCatching {
+            File(dir, "$name.jpg").outputStream().use {
+                b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it)
+            }
+        }
+    }
+
     private fun runPerfectSuite(indir: File, outdir: File, styleId: String, limit: Int) {
         val sb = StringBuilder()
         try {
@@ -252,8 +442,10 @@ class BatchTestActivity : Activity() {
                 sb.append("unknown style $styleId, 可用: ")
                     .append(ColorEngine.Style.values().joinToString(",") { it.id }).append('\n')
             } else {
+                val raws = setOf("dng", "nef", "cr3", "arw", "cr2", "raf", "orf", "rw2")
                 val files = indir.listFiles { f ->
-                    f.isFile && f.extension.lowercase() in setOf("jpg", "jpeg")
+                    f.isFile && (f.extension.lowercase() in setOf("jpg", "jpeg") ||
+                            f.extension.lowercase() in raws)
                 }?.sortedBy { it.name } ?: emptyList()
                 val use = if (limit > 0) files.take(limit) else files
                 sb.append("mode=perfect style=${style.id} gpu=")
@@ -261,8 +453,20 @@ class BatchTestActivity : Activity() {
                     .append(" files=${use.size}/${files.size}\n")
                 use.forEach { f ->
                     val t0 = System.currentTimeMillis()
+                    val rawBytes = f.readBytes()
+                    val isRaw = f.extension.lowercase() in raws
                     val out = try {
-                        ColorEngine.processPerfect(this, f.readBytes(), style)
+                        when {
+                            style == ColorEngine.Style.L_CLASSIC ||
+                                    style == ColorEngine.Style.GR3 ||
+                                    style == ColorEngine.Style.GRBW ||
+                                    style == ColorEngine.Style.L_Q3 ->
+                                // 必须把 DNG 传给 processPerfect，否则 DCP 分支不进、四风格输出相同
+                                ColorEngine.processPerfect(this, rawBytes, style, rawBytes)
+                                    ?: ColorEngine.process(this, rawBytes, style)
+                            isRaw -> M9Perfect.runFull(this, rawBytes, rawBytes, null, "auto", true)
+                            else -> ColorEngine.processPerfect(this, rawBytes, style)
+                        }
                     } catch (t: Throwable) {
                         Log.e(tag, "perfect ${f.name} 抛异常", t)
                         sb.append("FAIL ${f.name} ${t.javaClass.simpleName}: ${t.message}\n")

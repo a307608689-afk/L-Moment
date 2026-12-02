@@ -16,7 +16,8 @@ import org.json.JSONArray
  * - `full_res_export`：全像素导出开关（C4，默认开；低端机由像素预算分档强制回落）
  * - `save_relative_path`：保存位置（MediaStore RELATIVE_PATH，默认 Pictures/L-Moment）
  * - `export_time_mode`：导出时间模式（original=按图片原本时间〔默认〕/ now=按当下时间）
- * - `raw_thr_level:<MODEL>`：RAW 解码亮度档位（按机型记忆，不进备份）
+ * - `raw_thr_level:<MODEL>`：RAW 解码亮度档位（0标准/1提亮/2强力/4智能；
+ *   按机型记忆，不进备份；3 是伪 RAW 哨兵，禁止写入）
  */
 object SettingsStore {
 
@@ -25,6 +26,7 @@ object SettingsStore {
     private const val KEY_LAST = "last_category"
     private const val KEY_COACH = "coach_shown"
     private const val KEY_DISCLAIMER = "disclaimer_shown"
+    private const val KEY_ONBOARDING = "onboarding_shown"
     private const val KEY_PINNED = "pinned_ids"
     private const val KEY_PINNED_CROSS = "pinned_cross_category"
     private const val KEY_SHARE_SEEN = "share_seen_sig"
@@ -34,6 +36,8 @@ object SettingsStore {
     private const val KEY_M9_HIRES = "m9_hires_export"
     private const val KEY_DEVICE_INFO = "device_info_mode"
     private const val KEY_PSEUDO_LINEAR = "pseudo_linear_work"
+    private const val KEY_RAW_GPS_FILL = "raw_gps_fill"
+    private const val KEY_RAW_GPS_ASKED = "raw_gps_perm_asked"
     private const val KEY_HDR_BOOST = "hdr_boost_level"
     private const val KEY_HDR_HINT = "hdr_hint_shown"
     private const val KEY_HDR_DEFAULT_ON = "hdr_default_on"
@@ -75,12 +79,20 @@ object SettingsStore {
         prefs(c).edit().putBoolean(KEY_COACH, true).apply()
     }
 
-    // ---- 免责声明（仅弹一次）----
+    // ---- 免责声明（仅弹一次；shown=false 仅供设置页「重看指引」重置）----
 
     fun isDisclaimerShown(c: Context): Boolean = prefs(c).getBoolean(KEY_DISCLAIMER, false)
 
-    fun markDisclaimerShown(c: Context) {
-        prefs(c).edit().putBoolean(KEY_DISCLAIMER, true).apply()
+    fun markDisclaimerShown(c: Context, shown: Boolean = true) {
+        prefs(c).edit().putBoolean(KEY_DISCLAIMER, shown).apply()
+    }
+
+    // ---- 首启新手指引（显影仪式，整合使用须知，仅播一次）----
+
+    fun isOnboardingShown(c: Context): Boolean = prefs(c).getBoolean(KEY_ONBOARDING, false)
+
+    fun markOnboardingShown(c: Context, shown: Boolean = true) {
+        prefs(c).edit().putBoolean(KEY_ONBOARDING, shown).apply()
     }
 
     // ---- 置顶（内置与自定义共用一套 id 空间）----
@@ -163,20 +175,37 @@ object SettingsStore {
      * 0 = 标准（auto_bright_thr 0.01，与旧版本一致）
      * 1 = 提亮（0.03）——默认档（2026-10-22 改定，旧版默认 0）
      * 2 = 强力提亮（0.04）
+     * 4 = 智能（按每张 RAW 的亮度分布自动决定匹配强度，见 [RawToneMap.SMART_LEVEL]）
+     *
+     * 3 是 [RawToneMap.PSEUDO_LEVEL]（JPG/HEIF 伪 RAW）的内部哨兵，禁止写入；
+     * 校验用白名单而不是 coerceIn(0,4)，避免误存 3 让导出重放把真 RAW 当伪 RAW。
      *
      * key 带机型：同一台机器的观感偏好换机后不沿用；也**不进 .lmc 备份**，
      * 因为该值与机型的 RAW 高光余量、预览合成策略强相关，跨机恢复只会帮倒忙。
      */
-    fun rawThrLevel(c: Context): Int = prefs(c).getInt(rawThrKey(), 1).coerceIn(0, 2)
+    fun rawThrLevel(c: Context): Int = normalizeRawLevel(prefs(c).getInt(rawThrKey(), 1))
 
     fun setRawThrLevel(c: Context, level: Int) {
-        prefs(c).edit().putInt(rawThrKey(), level.coerceIn(0, 2)).apply()
+        prefs(c).edit().putInt(rawThrKey(), normalizeRawLevel(level)).apply()
     }
 
-    /** 档位 → LibRaw 的 auto_bright_thr */
+    /** 档位白名单：0/1/2/4 合法；3（伪 RAW 哨兵）与越界值一律回落默认提亮 1 */
+    private fun normalizeRawLevel(level: Int): Int = when (level) {
+        0, 1, 2 -> level
+        RawToneMap.SMART_LEVEL -> level
+        else -> 1
+    }
+
+    /**
+     * 档位 → LibRaw 的 auto_bright_thr。
+     *
+     * 只给「单次 thr 解码」的旁路用（极致一瞬「浓郁」、完美 M9、批量直通、导入轻预览）；
+     * 智能档在这些链路拿不到逐图统计，按提亮 0.03 走，避免静默掉回标准 0.01 变暗。
+     */
     fun rawThr(c: Context): Float = when (rawThrLevel(c)) {
         1 -> 0.03f
         2 -> 0.04f
+        RawToneMap.SMART_LEVEL -> 0.03f
         else -> 0.01f
     }
 
@@ -316,17 +345,43 @@ object SettingsStore {
     }
 
     /**
-     * HDR 输出强度（只影响导出时合成增益图的幅度）：
-     * 0=轻 1.5EV（默认）/ 1=标准 2.0EV / 2=强 2.5EV。
+     * RAW 位置信息补全（**默认开**）。
      *
-     * 2026-10-28 用户拍板默认改「轻」：默认观感更克制、更不易察觉。
-     * 迁移语义：SharedPreferences 仅在键不存在时返回默认值，故 V1/V2 期间手动选过档位的
-     * 用户继续读其存储值，只有从未操作过的用户落到「轻」，无需迁移代码。
+     * 小米专业模式出的 DNG 不写 GPS（机型/曝光/时间齐全），同目录的伴生 JPG 却带完整
+     * EXIF（含 GPS、镜头、焦距——小米官方已确认该缺陷不修）。开 = 导入 RAW 且抄写结果
+     * 缺 GPS 时，到 MediaStore 找同名伴生 JPG 借这几项；关 = 完全不查库（零额外查询）。
+     *
+     * 语义边界：
+     * - 只在「源 RAW 自己没 GPS」时才查，自带 GPS 的 RAW（其它品牌）零开销、零行为变化；
+     * - 需要 READ_MEDIA_IMAGES（13+）/ READ_EXTERNAL_STORAGE 才能查到兄弟文件；
+     *   未授权/查不到一律静默降级（导出仍无定位，不阻塞导入）；
+     * - 只补工作字节，**不改相册里的原文件**；只影响之后导入的 RAW。
+     */
+    fun rawGpsFillEnabled(c: Context): Boolean = prefs(c).getBoolean(KEY_RAW_GPS_FILL, true)
+
+    fun setRawGpsFillEnabled(c: Context, enabled: Boolean) {
+        prefs(c).edit().putBoolean(KEY_RAW_GPS_FILL, enabled).apply()
+    }
+
+    /** 是否已自动请求过「相册读取」权限（避免每次点导入都弹；一次即可，拒绝后走系统设置）。 */
+    fun rawGpsPermAsked(c: Context): Boolean = prefs(c).getBoolean(KEY_RAW_GPS_ASKED, false)
+
+    fun markRawGpsPermAsked(c: Context) {
+        prefs(c).edit().putBoolean(KEY_RAW_GPS_ASKED, true).apply()
+    }
+
+    /**
+     * HDR 输出强度（只影响导出时合成增益图的幅度）：
+     * 0=轻 1.5EV / 1=标准 2.0EV（默认）/ 2=强 2.5EV。
+     *
+     * 2026-12-01 用户拍板默认改「标准」。
+     * 迁移语义：SharedPreferences 仅在键不存在时返回默认值，故期间手动选过档位的
+     * 用户继续读其存储值，只有从未操作过的用户落到「标准」，无需迁移代码。
      *
      * 与「徕卡徽章」开关正交：徽章管元数据，这里管增益图幅度；
      * 两者都不改变主图像素与不支持 HDR 设备的显示。
      */
-    fun hdrBoostLevel(c: Context): Int = prefs(c).getInt(KEY_HDR_BOOST, 0)
+    fun hdrBoostLevel(c: Context): Int = prefs(c).getInt(KEY_HDR_BOOST, 1)
 
     fun setHdrBoostLevel(c: Context, level: Int) {
         prefs(c).edit().putInt(KEY_HDR_BOOST, level.coerceIn(0, 2)).apply()
@@ -474,10 +529,10 @@ object SettingsStore {
         else -> "默认（LM · 色彩 · 时间戳）"
     }
 
-    // ---- GPU 加速（实验，默认关）----
+    // ---- GPU 加速（实验，默认开）----
 
     /**
-     * GPU（ncnn/Vulkan）加速开关，**默认关 = 零回归**。
+     * GPU（ncnn/Vulkan）加速开关，**默认开**。
      *
      * 关：不建会话、不加载模型、不初始化 Vulkan、不占显存，导出路径与改造前完全一致。
      * 开：只有完美档（风格迁移 + 调色修正）与超分快速档走 GPU，其余链路不受影响。
@@ -486,9 +541,21 @@ object SettingsStore {
      * - 首次使用的同块 A/B 判定「GPU 不比 CPU 快 20%」；
      * - 某模型连续两次推理失败。
      */
-    fun gpuAccelEnabled(c: Context): Boolean = prefs(c).getBoolean(KEY_GPU_ACCEL, false)
+    fun gpuAccelEnabled(c: Context): Boolean = prefs(c).getBoolean(KEY_GPU_ACCEL, true)
 
     fun setGpuAccelEnabled(c: Context, enabled: Boolean) {
         prefs(c).edit().putBoolean(KEY_GPU_ACCEL, enabled).apply()
+    }
+
+    // ---- 极致一瞬 色彩档位（docs/极致一瞬.md §6）----
+
+    private const val KEY_EXTREME_COLOR = "extreme_color"
+
+    /** 极致一瞬当前色彩档 id（全局记忆「上次用的档位」；未知值由 [ExtremeColors.byId] 回落经典）。 */
+    fun extremeColorId(c: Context): String =
+        prefs(c).getString(KEY_EXTREME_COLOR, null) ?: ExtremeColors.CLASSIC.id
+
+    fun setExtremeColorId(c: Context, id: String) {
+        prefs(c).edit().putString(KEY_EXTREME_COLOR, id).apply()
     }
 }

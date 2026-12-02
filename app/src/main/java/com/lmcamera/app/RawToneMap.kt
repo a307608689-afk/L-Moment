@@ -9,7 +9,11 @@ import kotlin.math.max
 import kotlin.math.pow
 
 /**
- * RAW 线性域亮度映射：只服务「提亮 / 强力提亮」两档，标准档不进入本类。
+ * RAW 线性域亮度映射：服务「提亮 / 强力提亮 / 智能」三档，标准档不进入本类。
+ *
+ * 智能档（V1，2026-11-30）不预设强度：用同一套预览分位匹配，按每张图的
+ * 「RAW 中位亮度 vs 内嵌预览中位亮度」在 [SMART_S_MIN]..[SMART_S_MAX] 之间现算，
+ * 并叠加高光余量 / 极暗夜景两道保护。详见 docs/智能RAW解码亮度.md。
  *
  * 两条路径，优先走【预览引导分位匹配】，失败回落【自适应软肩曲线】（旧行为）：
  *
@@ -18,7 +22,7 @@ import kotlin.math.pow
  *    再按亮度比例缩放 RGB（保色相）。极限大光比场景（逆光/夜景）下，
  *    厂商的多帧合成会同时抬暗部、压高光，任何「全局增益」都追不上；
  *    分位匹配直接对齐亮度分布，暗部与整体亮度都能贴住相册预览。
- *    强度：提亮档 0.55（在旧曲线与原生之间），强力提亮档 1.0（贴死原生）。
+ *    强度：提亮档 0.55、强力提亮档 1.0；智能档按图现算（0.55~0.95）。
  *
  * 2) 回退（无内嵌预览 / 预览解析失败）：旧的自适应软肩曲线
  *    g = clamp(E / pct(Y, Q), 1, 6)，软肩 T0=0.75 / CAP=0.98，BT.709 编码。
@@ -52,19 +56,42 @@ object RawToneMap {
      */
     const val PSEUDO_LEVEL = 3
 
-    /** 档位 → (Q 分位, 额外增益)。标准档返回 null，调用方应走原 thr 路径。 */
+    /**
+     * 智能档（V1，2026-11-30）：不预设强度，按每张图的「RAW 中位亮度 vs 内嵌预览中位亮度」
+     * 在 [SMART_S_MIN]..[SMART_S_MAX] 之间现算；解码/渲染链与提亮、强力完全同源。
+     *
+     * 必须避开 [PSEUDO_LEVEL]（3 是 JPG/HEIF 伪 RAW 的内部哨兵）。
+     * 只写入 SettingsStore 的 raw_thr_level:<MODEL>，不新增 key、不进 .lmc 备份。
+     */
+    const val SMART_LEVEL = 4
+
+    /** 智能强度下限 = 提亮档固定强度（保证智能不会比提亮更暗） */
+    private const val SMART_S_MIN = 0.55f
+    /** 智能强度上限（强力提亮仍是最激进的手动档） */
+    private const val SMART_S_MAX = 0.95f
+    /** 高光 / 夜景保护后的强度上限 */
+    private const val SMART_S_GUARD = 0.85f
+    /** need 的分母下限，避免预览很暗时把微小差值放大成极端强度 */
+    private const val SMART_PV_FLOOR = 0.15f
+    /** RAW 99.9% 分位超过该值视为高光余量吃紧 */
+    private const val SMART_HIGHLIGHT_P999 = 0.90f
+    /** RAW 中位 sRGB 低于该值视为极暗夜景 */
+    private const val SMART_NIGHT_MED = 0.10f
+
+    /**
+     * 档位 → (Q 分位, 额外增益)。标准档返回 null，调用方应走原 thr 路径。
+     * 智能档无内嵌预览时回退「提亮」同款参数（不新增未验证的自动曝光路径）。
+     */
     private fun paramsOf(level: Int): FloatArray? = when (level) {
         1 -> floatArrayOf(98f, 1.0f)
         2 -> floatArrayOf(97f, 1.1f)
+        SMART_LEVEL -> floatArrayOf(98f, 1.0f)
         else -> null
     }
 
-    /** 档位 → 预览引导强度（0 = 完全不用预览） */
-    private fun matchStrengthOf(level: Int): Float = when (level) {
-        1 -> 0.55f
-        2 -> 1.0f
-        else -> 0f
-    }
+    /** 该档位是否允许内嵌预览引导（智能档也走，实际强度在 buildPreviewGain 内算） */
+    private fun previewGuideEnabled(level: Int): Boolean =
+        level == 1 || level == 2 || level == SMART_LEVEL
 
     fun isEnabled(level: Int): Boolean = paramsOf(level) != null
 
@@ -109,14 +136,13 @@ object RawToneMap {
             base += stride
         }
 
-        // 2) 优先：预览引导分位匹配
-        val strength = matchStrengthOf(level)
-        if (previewJpeg != null && strength > 0f) {
+        // 2) 优先：预览引导分位匹配（智能档的实际强度在 buildPreviewGain 内现算）
+        if (previewJpeg != null && previewGuideEnabled(level)) {
             try {
-                val gain = buildPreviewGain(hist, total, previewJpeg, strength)
-                if (gain != null) {
-                    val out = applyGain(sb, w, h, gain)
-                    DiagLog.i("RawTone", "预览引导 level=$level s=$strength ${w}x$h")
+                val plan = buildPreviewGain(hist, total, previewJpeg, level)
+                if (plan != null) {
+                    val out = applyGain(sb, w, h, plan.gain)
+                    DiagLog.i("RawTone", "预览引导 level=$level s=${plan.strength} ${w}x$h")
                     return out
                 }
             } catch (t: Throwable) {
@@ -269,13 +295,12 @@ object RawToneMap {
     private fun mapInPlace(m: Prep, level: Int, previewJpeg: ByteArray?): Boolean {
         val p = paramsOf(level) ?: return false
         val hist = histogram(m.sb, m.w, m.h)
-        val strength = matchStrengthOf(level)
-        if (previewJpeg != null && strength > 0f) {
+        if (previewJpeg != null && previewGuideEnabled(level)) {
             try {
-                val gain = buildPreviewGain(hist, m.total, previewJpeg, strength)
-                if (gain != null) {
-                    applyGainInPlace(m.sb, m.w, m.h, gain, false)
-                    DiagLog.i("RawTone", "预览引导 level=$level s=$strength ${m.w}x${m.h}")
+                val plan = buildPreviewGain(hist, m.total, previewJpeg, level)
+                if (plan != null) {
+                    applyGainInPlace(m.sb, m.w, m.h, plan.gain, false)
+                    DiagLog.i("RawTone", "预览引导 level=$level s=${plan.strength} ${m.w}x${m.h}")
                     return false
                 }
             } catch (t: Throwable) {
@@ -489,13 +514,20 @@ object RawToneMap {
     // 预览引导分位匹配
     // ------------------------------------------------------------------
 
+    /** 预览引导结果：按桶增益表 + 本次实际使用的混合强度（智能档用于日志/复核） */
+    private class PreviewGain(val gain: FloatArray, val strength: Float)
+
     /**
      * 由「RAW 线性亮度分位」与「内嵌预览亮度分位」构造按桶的亮度增益表。
      * 曲线定义在 sRGB 域（与离线标定脚本一致），增益 = 目标线性亮度 / 当前线性亮度。
      *
-     * @return 长度 [BINS] 的增益表（索引与直方图同源）；预览不可用时返回 null
+     * 智能档（[SMART_LEVEL]）的强度在这里按图现算；其余档位用固定强度。
+     * 这样 render()（BatchTest 调试）与 mapInPlace()（产品链）共用同一份判定，
+     * 不会出现「调试量到的结果和真机不一致」。
+     *
+     * @return 增益表 + 实际强度；预览不可用时返回 null
      */
-    private fun buildPreviewGain(hist: IntArray, total: Int, jpeg: ByteArray, strength: Float): FloatArray? {
+    private fun buildPreviewGain(hist: IntArray, total: Int, jpeg: ByteArray, level: Int): PreviewGain? {
         val phist = previewHistogram(jpeg) ?: return null
         val ptotal = phist.sum()
         if (ptotal <= 0) return null
@@ -530,6 +562,13 @@ object RawToneMap {
             return null
         }
 
+        // 智能档：分位表已建好，按图现算混合强度（0.55~0.95，含高光/夜景保护）
+        val strength = if (level == SMART_LEVEL) {
+            smartStrengthOf(cum, total, pcum, ptotal)
+        } else {
+            fixedStrengthOf(level)
+        }
+
         // 单调化 + 去重（同一 1/16 桶会给出相同 xi）
         var m = 0
         var lastY = -1f
@@ -554,7 +593,49 @@ object RawToneMap {
             val yOut = srgbDec(t / 255f)
             gain[i] = (yOut / max(yLin, 1e-6f)).coerceIn(0.02f, GAIN_MAX)
         }
-        return gain
+        return PreviewGain(gain, strength)
+    }
+
+    /** 1/2 档的固定强度（智能档不走这里） */
+    private fun fixedStrengthOf(level: Int): Float = when (level) {
+        1 -> 0.55f
+        2 -> 1.0f
+        else -> 0f
+    }
+
+    /**
+     * 智能档强度：按「RAW 中位亮度」与「内嵌预览中位亮度」的差距决定往相册观感靠多少。
+     *
+     * - need 越大（RAW 越暗于预览）→ 强度越高；反之保持提亮的 0.55 下限。
+     * - 高光余量吃紧（RAW 99.9% 分位 > 0.90）→ 收到 0.85，防削顶。
+     * - 极暗夜景（RAW 中位 sRGB < 0.10）→ 收到 0.85，防暗部噪点被拉爆。
+     * - 最终 clamp 到 [0.55, 0.95]：智能永远不会比提亮更暗，强力仍是最激进的手动档。
+     *
+     * 只用解码时已有的直方图，不额外解码；同一 RAW + 同一预览 → 确定性同一强度，
+     * 因此导入与导出 16bit 重放天然同源。
+     */
+    private fun smartStrengthOf(cum: LongArray, total: Int, pcum: LongArray, ptotal: Int): Float {
+        val rawMedBin = lowerBound(cum, total.toLong() / 2L)
+        val rawMedLin = (rawMedBin * 16 + 8).toFloat() / 65535f
+        val rawMedS = srgbEnc(rawMedLin)
+
+        val pvMedBin = lowerBound(pcum, ptotal.toLong() / 2L)
+        val pvMed = (pvMedBin + 0.5f) / 255f
+
+        val p999Bin = lowerBound(cum, total.toLong() * 999L / 1000L)
+        val rawP999 = (p999Bin * 16 + 8).toFloat() / 65535f
+
+        val need = ((pvMed - rawMedS) / max(pvMed, SMART_PV_FLOOR)).coerceIn(0f, 1f)
+        var s = SMART_S_MIN + (SMART_S_MAX - SMART_S_MIN) * need
+        if (rawP999 > SMART_HIGHLIGHT_P999) s = s.coerceAtMost(SMART_S_GUARD)
+        if (rawMedS < SMART_NIGHT_MED) s = s.coerceAtMost(SMART_S_GUARD)
+        s = s.coerceIn(SMART_S_MIN, SMART_S_MAX)
+
+        DiagLog.i(
+            "RawTone",
+            "smart rawMedS=${rawMedS} pvMed=${pvMed} p999=${rawP999} need=${need} s=${s}"
+        )
+        return s
     }
 
     /** 内嵌预览 → 256 桶亮度直方图（0.299/0.587/0.114，与 JPEG 灰度同源） */

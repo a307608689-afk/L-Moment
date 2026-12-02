@@ -75,9 +75,13 @@ object FormFactor {
         return if (w > h) Form.TABLET_LAND else Form.TABLET_PORT
     }
 
-    /** 双栏右栏宽度（dp）：min(340, 窗口宽×38%) */
+    /**
+     * 玻璃侧栏宽度（dp）：用户定稿**四列协调**——
+     * 400dp 下四列卡宽 =(400 − 20 网格padding − 24 列间距)/4 ≈ 89dp，与手机档卡(72)观感协调；
+     * 窄窗按窗口 42% 收缩。
+     */
     fun railWidthDp(windowWidthDp: Int): Int =
-        minOf(RAIL_MAX_DP, (windowWidthDp * RAIL_FRACTION).toInt())
+        minOf(400, (windowWidthDp * 0.42f).toInt())
 
     /** 调节浮层宽度（dp）：手机 272 / 回落档 320（双栏档不使用浮层） */
     fun panelWidthDp(form: Form): Int = when (form) {
@@ -96,5 +100,25 @@ object FormFactor {
         Form.TABLET_PORT -> PORT_CARD_DP
         Form.TABLET_LAND -> 0
         else -> PHONE_CARD_DP
+    }
+
+    /**
+     * 横屏准入：窗口最小边 ≥[WIDE_MIN_DP]（平板/大折叠展开）才允许自由横竖屏；
+     * 手机与折叠态窗口最小边 <600dp，恒锁竖屏（与 FormFactor 手机档布局口径一致——
+     * <600dp 的窗口横过来也没有宽屏布局可用）。折叠↔展开 = configuration 变化，
+     * 各 Activity 在 onCreate/onConfigurationChanged/onResume 重申即可自动翻档。
+     */
+    fun allowLandscape(ctx: Context): Boolean {
+        val cfg = ctx.resources.configuration
+        return minOf(cfg.screenWidthDp, cfg.screenHeightDp) >= WIDE_MIN_DP
+    }
+
+    /** 统一入口：按 [allowLandscape] 设定 Activity 方向锁（解锁用 UNSPECIFIED 回归系统默认）。 */
+    fun applyOrientation(activity: android.app.Activity) {
+        activity.requestedOrientation =
+            if (allowLandscape(activity))
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            else
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
 }

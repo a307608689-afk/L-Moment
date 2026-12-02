@@ -8,6 +8,11 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- 极致一瞬 RAW 相册：读取系统媒体库中的 RAW 文件（Android 13+ 用细粒度媒体权限） -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- 全像素导出：前台服务 + 部分唤醒锁，保证切后台/息屏后条带编码不被系统挂起 -->

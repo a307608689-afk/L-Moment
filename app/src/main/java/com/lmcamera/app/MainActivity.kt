@@ -3,12 +3,14 @@ package com.lmcamera.app
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.content.Intent
@@ -25,6 +27,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.GestureDetector
 import android.view.Gravity
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import android.view.HapticFeedbackConstants
@@ -51,8 +54,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
+import androidx.exifinterface.media.ExifInterface
 import com.codex.lmapp.AlexaLut
 import com.codex.lmapp.ExportMark
+import com.codex.lmapp.LegendaryPostProcessor
 import com.codex.lmapp.MadridLegendary
 import com.codex.lmapp.StyleA
 import com.codex.lmapp.StyleAFit
@@ -69,6 +74,11 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity(), AiUiHost {
 
     private companion object {
+        /** 竖向上滑手势命中区（[MainActivity.swipeZoneAt] 返回值） */
+        const val ZONE_NONE = 0
+        const val ZONE_FILTER_STRIP = 1
+        const val ZONE_PREVIEW = 2
+
         /** 增强预览注册的内存产物（不落盘），弹窗关闭时释放。 */
         const val MEM_PARAM_REF = "mem:enhance_par"
         const val MEM_LUT_REF = "mem:enhance_lut"
@@ -110,10 +120,10 @@ class MainActivity : AppCompatActivity(), AiUiHost {
 
     private lateinit var imgPreview: ZoomableImageView
     private lateinit var txtEmpty: TextView
+    private lateinit var txtExtremeHint: TextView
+    private lateinit var txtAiHint: TextView
     private lateinit var txtStyleHint: TextView
-    /** 左下角胶囊行（调节/完美/HDR）：实测其宽度供右下角小字限宽，防三段长文案重叠 */
-    private lateinit var rowBottomPills: LinearLayout
-    /** 小字原始文案（未折行）：限宽变化（旋转/按钮显隐）时据此重算语义折行 */
+    /** 小字原始文案（未折行）：限宽变化（旋转）时据此重算语义折行 */
     private var hintRaw: String = ""
     /** 内部回写折行文本时置位，防 TextWatcher 把折行结果误记为原始文案（无限循环） */
     private var hintInternalSet = false
@@ -131,11 +141,14 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     private lateinit var btnPerfect: TextView
     private lateinit var btnHdr: TextView
     private lateinit var btnAdjust: TextView
-    private lateinit var btnCategory: View
-    private lateinit var txtTitle: TextView
-    private lateinit var imgTitleArrow: ImageView
     private lateinit var btnSettings: TextView
-    private lateinit var txtCoach: TextView
+    // B1 重排：底部堆叠 chrome（分类 chips 行 + 滤镜行 + 功能底栏）
+    private lateinit var categoryScroll: HorizontalScrollView
+    private lateinit var chipsContainer: LinearLayout
+    private lateinit var bottomBar: LinearLayout
+    private lateinit var spaceBarA: View
+    private lateinit var railChipsContainer: LinearLayout
+    private lateinit var tabletBottomRow: LinearLayout
     // 批量切换 UI（单张导入时全部 gone）
     private lateinit var btnPrev: ImageView
     private lateinit var btnNext: ImageView
@@ -164,18 +177,42 @@ class MainActivity : AppCompatActivity(), AiUiHost {
      * 这是伪 RAW 唯一能拿到真实位深的路径；解码失败自动退回工作字节线性化。
      */
     private var pseudoLinearFromHeif = false
-    private lateinit var adjPanel: LinearLayout
     // ---- 平板双栏右栏（FormFactor 档位驱动，控件搬家复用同一批实例）----
     private lateinit var tabletRail: LinearLayout
     private lateinit var tabletFilterScroll: ScrollView
     private lateinit var tabletCol0: LinearLayout
     private lateinit var tabletCol1: LinearLayout
     private lateinit var tabletCol2: LinearLayout
-    /** 悬浮层舞台：包住预览区+右栏，adjPanel 运行时挂这里按档位换角（横屏右下/竖屏左下） */
+    private lateinit var tabletCol3: LinearLayout
+    /** 悬浮层舞台：包住预览区+右栏 */
     private lateinit var floatStage: FrameLayout
+    // 玻璃模糊底图（方案 A）：真透底玻璃的采样来源；watch(floatStage) 统一失效
+    private lateinit var blurBackdrop: BlurBackdrop
+    private lateinit var bottomChrome: LinearLayout
+    // 极致一瞬覆盖层（MainActivity 内全屏覆盖，两指左滑进入）
+    private var extremeMomentView: ExtremeMomentView? = null
+    // 极致一瞬预览渲染器：导入/切色预览统一走它（前段 base 缓存 + 单线程 latest-wins）
+    private val extremePreview by lazy { ExtremePreviewRenderer(applicationContext) }
+    // （渐变体系已全部移除，用户定稿）
+    // 分类 chips（手机/回落档横排；平板横屏右栏竖排）：chipCats 元素为 null = 「模型色彩」入口
+    private val chipViews = ArrayList<TextView>()
+    private val chipCats = ArrayList<FilterCategory?>()
+    private lateinit var chipExpand: ImageView
+    // 滤镜展开玻璃面板（用户拍板 A：弹层；复用同一批卡片实例，收起时卡片搬回横滑条）
+    private var expandOpen = false
+    private var expandScrim: View? = null
+    private lateinit var expandPanel: LinearLayout
+    private lateinit var expandCol0: LinearLayout
+    private lateinit var expandCol1: LinearLayout
+    private lateinit var expandCol2: LinearLayout
+    private lateinit var expandCol3: LinearLayout
+    private lateinit var expandScroll: MaxHeightNestedScrollView
+    /** 上次 onResume 时的深浅色解析结果：变了才重建玻璃皮肤（设置页切档回来生效） */
+    private var seenDark: Boolean? = null
+    private var seenColor: String? = null
     private var currentForm: Form = Form.PHONE
-    /** 调节面板开合状态按档位分记（默认收起，三档一致） */
-    private val adjOpenState = mapOf(Form.PHONE to false, Form.TABLET_LAND to false, Form.TABLET_PORT to false).toMutableMap()
+    /** 调节模式是否激活（就地换装：true=功能区显示调节区，底栏键显示「色彩」） */
+    private var adjModeActive = false
     // P3：七档调节滑杆（进度 0..20 ↔ 档位 -10..+10；拖动调档，双击标签复位到 0）
     private lateinit var sbBright: SeekBar
     private lateinit var sbLum: SeekBar
@@ -206,8 +243,20 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     private lateinit var txtConVal: TextView
     private lateinit var txtGlowVal: TextView
 
-    /** 调节面板打开时的全屏透明遮罩：点击面板外任意区域 = 收起面板 */
-    private var adjScrim: View? = null
+    /** 手机调节容器（底部 chrome 内）：大滑杆行 + 页签 + 参数卡横滑 */
+    private lateinit var adjustChrome: LinearLayout
+    /** 平板调节容器（侧栏内）：页签 + 14 条滑杆竖排 */
+    private lateinit var railAdjustChrome: LinearLayout
+    private lateinit var railAdjustFade: com.lmcamera.app.FadeEdgeContainer
+    /** 手机大滑杆 + 名称/数值/对比钮 */
+    private lateinit var sbAdjustMain: SeekBar
+    private lateinit var txtAdjustMainName: TextView
+    private lateinit var txtAdjustMainVal: TextView
+    private lateinit var btnCompare: TextView
+    private lateinit var adjustParamScroll: HorizontalScrollView
+    private lateinit var adjustParamCards: LinearLayout
+    /** 当前大滑杆绑定的调节参数（手机端点参数卡切换） */
+    private var currentAdjParam: AdjustParam? = null
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -285,15 +334,16 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     private val cardEntries = mutableListOf<FilterEntry>()   // 与 cardViews 一一对应（原图/自定义/内置统一）
     private val thumbCache = mutableMapOf<String, Bitmap>()       // 已生成缩略图，切回分类秒显
     private val origThumbKey = FilterEntry.ORIG_ID                // 「原图」卡在缓存/映射里的键
-    /** 色彩卡选中框圆角（外圈） */
+    /**
+     * 滤镜卡「同心圆角」几何（用户定稿：圆角矩形基础上做同心圆角，见截图）：
+     * 外圈卡圆角 [cardCorner]，内圈缩略图圆角 = 外圈 − 卡片内边距 [cardInsetH]，
+     * 两圆角同心（同心圆角的标准关系，差一个 padding 才不显角部外扩）。
+     */
     private val cardCorner by lazy { dp(12).toFloat() }
-    /** 卡片左右内边距：选中框与缩略图之间的间隙，也是同心圆角的内外差 */
     private val cardInsetH by lazy { dp(6) }
-    /** 缩略图圆角（内圈）= 外圈 − 间隙，两圆心重合才是同心圆角 */
     private val thumbCorner by lazy { cardCorner - cardInsetH.toFloat() }
     private var currentCategory = FilterCategory.ALL
-    private var categoryPopup: PopupWindow? = null
-    private var coachVisible = false
+    // （B1）主界面分类弹窗入口已退役（分类 chips 行取代）；CategoryPopup 保留供设置页选择器
     /** 上次同步的色彩库代次：设置页导入备份后回到这里，据此决定要不要重建滤镜条 */
     private var seenRevision = -1
     /** 上次同步的「置顶跨分类」开关：设置页改了开关回这里，按新口径重建滤镜条 */
@@ -329,15 +379,23 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     private val adjRowsTone = ArrayList<View>()
     private val adjRowsColor = ArrayList<View>()
     private val adjRowsTexture = ArrayList<View>()
-    private var adjTabViews: List<TextView> = emptyList()
-    /** 上滑手势的按下点是否落在色彩卡区域 */
+    /** 手机页签（影调/色彩/质感） */
+    private val adjTabViews = ArrayList<TextView>()
+    /** 平板页签（影调/色彩/质感） */
+    private val railAdjTabViews = ArrayList<TextView>()
+    /** 手机参数卡（当前页签组内的参数） */
+    private val adjParamCards = ArrayList<TextView>()
+    /** 14 档调节参数元数据（手机大滑杆 + 平板滑杆共用同一批状态变量） */
+    private val adjParams = ArrayList<AdjustParam>()
+    /** 竖向上滑手势是否武装（按下点在命中区且面板态允许） */
     private var aiSwipeArmed = false
     private var aiSwipeStartY = 0f
     private var aiSwipeStartX = 0f
-    private var aiSwipeTriggered = false
-    /** 下滑手势（预览区下滑唤出分类列表）：与 AI 上滑共用同一套判向，方向互斥 */
-    private var catSwipeArmed = false
-    private var catSwipeTriggered = false
+    /** 上滑达标（方向统一上滑，下滑手势已退役） */
+    private var upSwipeTriggered = false
+    /** 按下点命中区：滤镜条→滤镜面板 / 预览区→AI 抽屉 */
+    private var swipeZone = ZONE_NONE
+    // （B1）下滑唤出分类列表的手势已随分类 chips 行常驻移除
 
     /** 分享码自动识别：本次会话里已被用户点「取消」的指令，不再重复打扰 */
     private var declinedShareSig: String? = null
@@ -403,6 +461,14 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     ) { uris ->
         if (!uris.isNullOrEmpty()) ingestAiRefAttachments(uris)
     }
+    // 极致一瞬：单张 RAW 导入（GetContent 单选；MIME 用 */* 后按扩展名校验）
+    private val pickExtremeRaw = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) handleExtremeRawPicked(uri)
+    }
+    // 极致一瞬 RAW 相册：媒体读权限（13+ 细粒度图片权限）
+    private val requestGalleryPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        extremeMomentView?.onGalleryPermissionResult(granted)
+    }
     // 模型色彩：独立界面（ModelActivity）选中后回传 styleId
     private val pickModel = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode == RESULT_OK) {
@@ -425,18 +491,19 @@ class MainActivity : AppCompatActivity(), AiUiHost {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FormFactor.applyOrientation(this) // 手机/折叠态锁竖屏，平板与折叠展开自由（展开后 onConfigurationChanged 再解锁）
         installCrashBox()
         DiagLog.init(packageManager.getPackageInfo(packageName, 0).versionName ?: "?")
         CustomStyleStore.init(this)      // 滤镜条要读自定义色彩名称，必须先加载
         cleanupPendingLuts()             // 清掉上次增强中断留下的预览临时文件
         setContentView(R.layout.activity_main)
         applyImmersiveBars()
-        maybeShowDisclaimer()
+        maybeShowOnboarding()
         bindViews()
         setupCategoryEntry()
         btnImport.setOnClickListener {
-            // 位置权限与导入解耦：拒绝也照常导入，只是导出无 GPS（沿用既有口径）
-            requestMediaLocationThen {
+            // 权限与导入解耦：拒绝也照常导入，只是导出无 GPS / 不补 RAW 伴生元数据
+            requestImportPermissionsThen {
                 pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
         }
@@ -451,9 +518,22 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         // 批量导出中按返回：退到桌面继续跑（不能 finish —— onDestroy 会关掉导出线程池，
         // 这正是"切后台还在、一按返回就断"的根源）
         onBackPressedDispatcher.addCallback(this) {
-            if (batchExportRunning) {
+            val em = extremeMomentView
+            if (em != null && em.visibility == View.VISIBLE) {
+                if (em.handleBack()) {
+                    // 相册已关闭，返回键消费
+                } else if (em.isChanging()) {
+                    toast("换卷中，请稍候")
+                } else {
+                    hideExtremeMoment()
+                }
+            } else if (batchExportRunning) {
                 toast("导出继续在后台进行，完成后会通知你")
                 moveTaskToBack(true)
+            } else if (expandOpen) {
+                hideExpandPanel()
+            } else if (adjModeActive) {
+                setAdjMode(false)
             } else {
                 isEnabled = false
                 onBackPressedDispatcher.onBackPressed()
@@ -485,25 +565,26 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         setupPercentSlider(sbGrain, txtGrainVal, { grainLevel }, 0, { grainLevel = it; applyExtraChange() })
         setupPercentSlider(sbVignette, txtVignetteVal, { vignetteLevel }, 0, { vignetteLevel = it; applyExtraChange() })
         setupAdjPanelChrome()
-        btnAdjust.setOnClickListener { toggleAdjPanel() }
+        btnAdjust.setOnClickListener { toggleAdjMode() }
         SuperResTask.addListener(srListener)
         applyFormFactor()
+        applyGlassSkin()
         // 分享冷启动：仅首次创建处理（系统重建/配置变化不重复导入）
         if (savedInstanceState == null) handleSharedIntent(intent)
         if (savedInstanceState == null) applyDebugAutoImport()
-        if (!SettingsStore.isCoachShown(this)) showCoach()
     }
 
     // ---- 平板/折叠形态适配（FormFactor 驱动，控件搬家复用，全程幂等）----
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        FormFactor.applyOrientation(this) // 折叠展开/折叠翻档时解锁/锁回竖屏
         applyFormFactor()
     }
 
-    /** 档位应用：手机/回落档 = 现状布局；双栏 = 右栏可见（全高滤镜网格）+ 卡片搬三列 + 浮层换右下角 */
+    /** 档位应用：手机/回落档 = 现状布局；双栏 = 右栏可见（全高滤镜网格）+ 卡片搬四列 */
     private fun applyFormFactor() {
-        if (!this::adjPanel.isInitialized || !this::tabletRail.isInitialized) return
+        if (!this::adjustChrome.isInitialized || !this::tabletRail.isInitialized) return
         val form = FormFactor.current(this)
         val changed = form != currentForm
         currentForm = form
@@ -515,58 +596,60 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                 width = dp(FormFactor.railWidthDp(wDp))
             }
             tabletRail.requestLayout()
+            if (expandOpen) hideExpandPanel()
             moveCardsToGrid()
             filterScroll.visibility = View.GONE
+            // railMode：分类改右栏横排，功能四键搬右栏底行；展开面板不适用（右栏即网格）
+            categoryScroll.visibility = View.GONE
+            bottomBar.visibility = View.GONE
+            movePillButtonsToRail()
+            buildRailCategoryList()
+            if (this::chipExpand.isInitialized) chipExpand.visibility = View.GONE
         } else {
             tabletRail.visibility = View.GONE
             moveCardsToBar()
             filterScroll.visibility = View.VISIBLE
+            categoryScroll.visibility = View.VISIBLE
+            bottomBar.visibility = View.VISIBLE
+            movePillButtonsToBar()
+            buildCategoryChips()
         }
-        // 调节浮层三档统一悬浮在舞台层，只换停靠角与宽度（272/320dp）
-        positionAdjPanel()
-
-        // 开合状态按档位恢复（三档默认收起）
-        val open = adjOpenState.getOrDefault(form, false)
-        adjPanel.visibility = if (open) View.VISIBLE else View.GONE
-        adjScrim?.visibility = if (open) View.VISIBLE else View.GONE
+        // 尺寸一致性修复（用户反馈：刚启动与点击分类后 UI 大小不一致）：
+        // 档位变了就把滤镜卡按新档重建一次（卡宽/缩略图档位随 form 变化），
+        // 不再等到下一次点击分类才生效。cardViews 为空（onCreate 首调）时跳过，
+        // 后续 buildFilterBar 会用最终 form 建卡。
+        if (changed && cardViews.isNotEmpty()) {
+            buildFilterBar(currentCategory)
+        }
+        // 档位切换后按当前调节模式重新同步两套调节容器与滤镜容器的显隐（就地换装随档位搬家）
+        syncAdjModeVisibility()
         // 档位切换伴随窗口重排：清掉旧窗口下的双指缩放变换，onSizeChanged 会重建 fitCenter 基准
         if (changed) imgPreview.resetZoom()
     }
 
-    /** 调节浮层停靠：手机/回落档 = 左下角（现状）；平板横屏 = 右下角（悬浮在滤镜网格上方） */
-    private fun positionAdjPanel() {
-        val lp = adjPanel.layoutParams as? FrameLayout.LayoutParams ?: return
-        if (currentForm == Form.TABLET_LAND) {
-            lp.gravity = android.view.Gravity.BOTTOM or android.view.Gravity.END
-            lp.leftMargin = 0
-            lp.rightMargin = dp(16)
-            lp.width = dp(FormFactor.PHONE_PANEL_DP)
-        } else {
-            lp.gravity = android.view.Gravity.BOTTOM or android.view.Gravity.START
-            lp.leftMargin = dp(16)
-            lp.rightMargin = 0
-            lp.width = dp(FormFactor.panelWidthDp(currentForm))
-        }
-        adjPanel.layoutParams = lp
-    }
-
-    /** 卡片所在列：双栏三列按序交替（i%3），阅读顺序与横滑条一致（左1右2左3…） */
-    private fun cardColumnFor(index: Int): LinearLayout = when (index % 3) {
+    /** 卡片所在列：侧栏**四列**按序交替（i%4，用户定稿：侧栏加宽到四列协调），阅读顺序与横滑条一致 */
+    private fun cardColumnFor(index: Int): LinearLayout = when (index % 4) {
         1 -> tabletCol1
         2 -> tabletCol2
+        3 -> tabletCol3
         else -> tabletCol0
     }
 
+    /**
+     * 缩略图高度（dp）：宽度一律 **MATCH_PARENT 自动填满**（卡宽 − 两侧 cardInsetH），
+     * 保证选中框与图之间的上/左/右三边间隙恒等（用户定稿）——竖屏卡 96 宽时若写死 76
+     * 会左右各多出 4dp 空隙导致三边不齐。各档高度取近似正方形值。
+     */
     private fun thumbSizeDp(): Int = when (currentForm) {
-        Form.TABLET_PORT -> 76
-        Form.TABLET_LAND -> 84
-        else -> 60
+        Form.TABLET_PORT -> 76    // 卡 96 → 内容宽 84
+        Form.TABLET_LAND -> 76    // 侧栏四列 → 内容宽 ≈77
+        else -> 60                // 卡 72 → 内容宽 60
     }
 
-    /** 双栏档：卡片搬进三列（幂等）；空列表或已在列中时跳过 */
+    /** 侧栏档：卡片搬进四列（幂等）；空列表或已在列中时跳过 */
     private fun moveCardsToGrid() {
         val first = cardViews.firstOrNull()?.parent ?: return
-        if (first === tabletCol0 || first === tabletCol1 || first === tabletCol2) return
+        if (first === tabletCol0 || first === tabletCol1 || first === tabletCol2 || first === tabletCol3) return
         cardViews.forEachIndexed { i, card ->
             (card.parent as? ViewGroup)?.removeView(card)
             val lp = LinearLayout.LayoutParams(
@@ -590,22 +673,26 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     }
 
     /**
-     * AI 上滑手势命中区（用户拍板 2026-11-11）：
-     * - 手机/回落档：底部滤镜条（现状）；
-     * - 平板横屏双栏：只认预览区——右栏滤镜列表的滑动是纯滚动浏览，永不触发 AI 面板。
+     * 竖向上滑手势命中区（用户拍板 2026-12-02 方案 A，方向统一上滑——两个面板都是
+     * 底部升起，上滑跟随面板方向；用区域区分入口）：
+     * - 滤镜条（仅手机/回落档）：上滑 → 滤镜展开面板；
+     * - 预览区（imgPreview 的 parent FrameLayout，两形态通用）：上滑 → AI 抽屉。
+     * 平板横屏右栏滤镜列表的滚动是纯滚动浏览，永不命中。
      */
-    private fun isInFilterBar(rawX: Float, rawY: Float): Boolean {
-        if (!this::filterScroll.isInitialized) return false
-        val target: View = if (currentForm == Form.TABLET_LAND) {
-            if (!this::imgPreview.isInitialized) return false
-            imgPreview.parent as? View ?: return false      // 预览区（横跨预览的 FrameLayout）
-        } else {
-            filterScroll
-        }
-        return isWithinOnScreen(target, rawX, rawY)
+    private fun swipeZoneAt(rawX: Float, rawY: Float): Int = when {
+        isInFilterStrip(rawX, rawY) -> ZONE_FILTER_STRIP
+        isInPreviewArea(rawX, rawY) -> ZONE_PREVIEW
+        else -> ZONE_NONE
     }
 
-    /** 分类下滑手势命中区：三档统一 = 预览区（用户拍板 A，2026-11-12） */
+    /** 滤镜条命中：平板横屏无滤镜条（GONE），恒不命中 */
+    private fun isInFilterStrip(rawX: Float, rawY: Float): Boolean {
+        if (currentForm == Form.TABLET_LAND) return false
+        if (!this::filterScroll.isInitialized) return false
+        return isWithinOnScreen(filterScroll, rawX, rawY)
+    }
+
+    /** 预览区命中（横跨预览的 FrameLayout；平板横屏 AI 手势即认这里） */
     private fun isInPreviewArea(rawX: Float, rawY: Float): Boolean {
         if (!this::imgPreview.isInitialized) return false
         val target = imgPreview.parent as? View ?: return false
@@ -683,11 +770,12 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         if (!prev.isNullOrBlank()) {
             DiagLog.recordCrash(prev)
             file.delete()
-            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-                .setTitle("上次异常退出")
-                .setMessage("已记录到诊断日志。若需要反馈问题，可在「查看日志」里复制全文发给开发者。")
-                .setPositiveButton("知道了", null)
-                .setNeutralButton("查看日志") { _, _ -> showLogDialog() }
+            LmDialog.builder(this)
+                .title("上次异常退出")
+                .message("已记录到诊断日志。若需要反馈问题，可在「查看日志」里复制全文发给开发者。")
+                .neutral("查看日志") { showLogDialog() }
+                .negative("")            // 空串 = 不渲染取消钮（只有「查看日志 / 知道了」）
+                .positive("知道了")
                 .show()
         }
         val systemHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -704,107 +792,371 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         }
     }
 
-    /** 状态栏/导航栏（小白条）与 App 黑色背景融为一体：黑底 + 浅色图标。 */
+    /** 状态栏/导航栏（小白条）与页面底色融为一体（B1 起深浅两档实时取色）。 */
     private fun applyImmersiveBars() {
-        window.statusBarColor = Color.BLACK
+        val dark = LmTheme.isDark(this)
+        // 沉浸（用户定稿 2026-11-27）：状态栏透明（照片放大延伸到其下面）；
+        // 导航栏保持 bg 实色（底部不沉浸）；舞台 topMargin 锁定布局零变化。
+        // **关键**：statusBarColor 只在 FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS 生效且
+        // FLAG_TRANSLUCENT_STATUS 清除时才被系统应用——缺了这个标志，设透明色会被忽略，
+        // 状态栏一直显示系统默认底（浅色白），照片画进去也被它盖住（用户反馈根因）。
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = LmTheme.bg(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark      // 浅色底 → 深色图标；深色底 → 白图标
+            isAppearanceLightNavigationBars = !dark
+        }
+        // 终极兜底：系统 DecorView 会插入 android:id/statusBarBackground 覆盖 View
+        // （bounds=状态栏区、drawing-order 在内容之后）。statusBarColor 接管异常时它不透明，
+        // 会盖住穿透到状态栏区的照片——直接清背景并隐藏。
+        window.decorView.post {
+            (window.decorView as? ViewGroup)?.findViewById<View>(android.R.id.statusBarBackground)?.let {
+                it.background = null
+                it.visibility = View.GONE
+            }
+        }
+    }
+
+    /**
+     * 极致一瞬（纯黑取景器）期间的系统栏：状态栏透明 + 导航栏纯黑 + 浅色图标。
+     * 退出覆盖层时调用 [applyImmersiveBars] 还原主界面档位。
+     */
+    private fun applyExtremeSystemBars() {
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+        window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.BLACK
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false      // 浅色（白）图标，适配黑底
+            isAppearanceLightStatusBars = false       // 黑底 → 白图标
             isAppearanceLightNavigationBars = false
+        }
+        window.decorView.post {
+            (window.decorView as? ViewGroup)?.findViewById<View>(android.R.id.statusBarBackground)?.let {
+                it.background = null
+                it.visibility = View.GONE
+            }
         }
     }
 
-    /** 首次启动一次性引导：气泡一出现即记为已展示（中途退出也不再重复打扰） */
-    private fun showCoach() {
-        txtCoach.visible()
-        txtCoach.alpha = 0f
-        txtCoach.animate().alpha(1f).setDuration(180).start()
-        coachVisible = true
-        SettingsStore.markCoachShown(this)
-        mainHandler.postDelayed(coachAutoHide, 5000)
-    }
-
-    private val coachAutoHide = Runnable { hideCoach() }
-
-    private fun hideCoach() {
-        if (!coachVisible) return
-        coachVisible = false
-        mainHandler.removeCallbacks(coachAutoHide)
-        txtCoach.animate().alpha(0f).setDuration(160)
-            .withEndAction { txtCoach.gone() }.start()
-    }
-
-    /** 气泡可见时，点屏幕任意处只关气泡（消费本次按下，避免误触到下面的控件） */
     /**
-     * 全局触摸旁听：①新手引导点一下消失；②色彩卡区域上滑打开 AI 抽屉；③预览区下滑唤出分类列表。
+     * 全局触摸旁听：色彩卡区域上滑打开 AI 抽屉（B1 起「下滑唤分类」已退役，
+     * 分类由常驻 chips 行承担，AI 上滑手势保留）。
      *
      * 手势在 Activity 层旁听，而不是给 filterScroll 挂 OnTouchListener——卡片子 View
      * 会消费自己的点击/横滑，父容器监听收不到。这里**只看不消费**（始终交给
      * super.dispatchTouchEvent），因此对既有横滑浏览、点按选色零影响。
-     * 上滑=AI、下滑=分类，方向天然互斥，同一次按下先到阈值者胜出。
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (coachVisible && ev.actionMasked == MotionEvent.ACTION_DOWN) {
-            hideCoach()
-            return true
-        }
         trackVerticalGestures(ev)
+        trackTwoFingerLeftSwipe(ev)
         return super.dispatchTouchEvent(ev)
     }
 
     /**
-     * 竖向手势判定（共享一套按下原点，方向互斥）：
-     * - 上滑 → AI 抽屉：按下点在色彩卡区（手机/回落档=底部滤镜条，双栏档=预览区）；
-     * - 下滑 → 分类列表：按下点在预览区（三档统一，用户拍板 A）且**图片未放大**——
-     *   放大态下单指拖动是平移图片，不能兼作手势（避免拖图同时弹出列表）。
+     * 竖向手势判定（用户拍板 2026-12-02 方案 A，方向统一上滑——两个面板都是底部升起，
+     * 上滑跟随面板方向；下滑手势退役）：滤镜条上滑 → 滤镜展开面板（平板横屏无滤镜条，
+     * 命中区不含它，自然无动作）；预览区上滑 → AI 抽屉（两形态统一）。
+     *
+     * 冲突门槛：
+     * - 放大态预览区不触发：竖滑是平移看图，弹面板是灾难（滤镜条区与缩放无关不受限）；
+     * - 展开面板/调节模式/极致一瞬打开时不触发（滤镜条已隐藏或语义已占用）；
+     * - 双指起手取消（捏合缩放不误触发）；
+     * - 只看不消费：对既有横滑浏览、点按选色零影响（点击/长按位移远小于 80dp，天然互斥）。
      */
     private fun trackVerticalGestures(ev: MotionEvent) {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 aiSwipeStartX = ev.rawX
                 aiSwipeStartY = ev.rawY
-                aiSwipeTriggered = false
-                catSwipeTriggered = false
-                aiSwipeArmed = isInFilterBar(ev.rawX, ev.rawY)
-                // 双栏档两个手势都落在预览区，靠上下滑方向互斥，不做 !aiSwipeArmed 排除
-                catSwipeArmed = isInPreviewArea(ev.rawX, ev.rawY) &&
-                    this::imgPreview.isInitialized && imgPreview.isAtFitScale
+                upSwipeTriggered = false
+                swipeZone = swipeZoneAt(ev.rawX, ev.rawY)
+                aiSwipeArmed = swipeZone != ZONE_NONE &&
+                    !isExtremeVisible() && !expandOpen && !adjModeActive
             }
             MotionEvent.ACTION_MOVE -> {
+                if (!aiSwipeArmed) return
+                if (ev.pointerCount > 1) {
+                    aiSwipeArmed = false
+                    return
+                }
                 val dy = ev.rawY - aiSwipeStartY
                 val dx = ev.rawX - aiSwipeStartX
                 val vertical = kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.4f
-                if (aiSwipeArmed && !aiSwipeTriggered && dy < -dp(80) && vertical) {
-                    aiSwipeTriggered = true
-                }
-                if (catSwipeArmed && !catSwipeTriggered && !aiSwipeTriggered &&
-                    dy > dp(80) && vertical
-                ) {
-                    catSwipeTriggered = true
-                }
+                if (!vertical) return
+                // 放大态预览区竖滑 = 平移图片，不触发面板
+                if (swipeZone == ZONE_PREVIEW && imgPreview.isZoomed()) return
+                if (dy < -dp(80)) upSwipeTriggered = true
             }
             MotionEvent.ACTION_UP -> {
-                if (aiSwipeArmed && aiSwipeTriggered) openAiSheet()
-                if (catSwipeArmed && catSwipeTriggered) showCategoryPicker()
+                if (aiSwipeArmed && upSwipeTriggered) {
+                    when (swipeZone) {
+                        ZONE_FILTER_STRIP -> showExpandPanel()
+                        ZONE_PREVIEW -> openAiSheet()
+                    }
+                }
                 aiSwipeArmed = false
-                aiSwipeTriggered = false
-                catSwipeArmed = false
-                catSwipeTriggered = false
+                upSwipeTriggered = false
             }
             MotionEvent.ACTION_CANCEL -> {
                 aiSwipeArmed = false
-                aiSwipeTriggered = false
-                catSwipeArmed = false
-                catSwipeTriggered = false
+                upSwipeTriggered = false
             }
         }
     }
 
+    // ==================== 极致一瞬：两指左滑入口 ====================
+    private var tfStartX = 0f
+    private var tfStartY = 0f
+    private var tfStartSpan = 1f
+    private var tfArmed = false
+    private var tfTriggered = false
+
+    /**
+     * 两指左滑旁听判定（不消费事件）：
+     *  ① 恰两根手指；② 两指间距基本不变（区别于双指缩放）；③ 整体水平左移占优。
+     * 三条件同时满足才在抬指时触发，避免与预览区双指缩放冲突。
+     */
+    private fun trackTwoFingerLeftSwipe(ev: MotionEvent) {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (ev.pointerCount == 2) {
+                    tfStartX = (ev.getX(0) + ev.getX(1)) / 2f
+                    tfStartY = (ev.getY(0) + ev.getY(1)) / 2f
+                    // 间距用欧氏距离：两指斜放时也准确（只用 x 差会误判 scale）
+                    tfStartSpan = kotlin.math.hypot(
+                        ev.getX(0) - ev.getX(1), ev.getY(0) - ev.getY(1)
+                    ).coerceAtLeast(1f)
+                    tfArmed = !isExtremeVisible()
+                    tfTriggered = false
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!tfArmed || tfTriggered || ev.pointerCount != 2) return
+                val cx = (ev.getX(0) + ev.getX(1)) / 2f
+                val cy = (ev.getY(0) + ev.getY(1)) / 2f
+                val span = kotlin.math.hypot(
+                    ev.getX(0) - ev.getX(1), ev.getY(0) - ev.getY(1)
+                )
+                val scale = span / tfStartSpan
+                val dx = cx - tfStartX
+                val dy = cy - tfStartY
+                // 放宽：间距容差 18%、左移 56dp、水平占优 1.3 倍
+                if (kotlin.math.abs(scale - 1f) < 0.18f &&
+                    dx < -dp(56) && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.3f
+                ) {
+                    tfTriggered = true
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (tfArmed && tfTriggered) showExtremeMoment()
+                tfArmed = false
+                tfTriggered = false
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                tfArmed = false
+                tfTriggered = false
+            }
+        }
+    }
+
+    private fun isExtremeVisible(): Boolean =
+        extremeMomentView?.visibility == View.VISIBLE
+
+    /** 极致一瞬显影进行中（正常模式重型任务据此限流：显影链峰值内存大，并发易 OOM）。 */
+    private fun extremeRunning(): Boolean =
+        ExtremeMomentProcessor.state is ExtremeMomentProcessor.State.Running
+
+    private fun initExtremeMoment() {
+        if (extremeMomentView != null) return
+        val v = ExtremeMomentView(this)
+        v.callback = object : ExtremeMomentView.Callback {
+            override fun onImportUri(uri: Uri) { handleExtremeRawPicked(uri) }
+            override fun onPickFromFile() { pickExtremeRaw.launch("*/*") }
+            override fun onRequestPermission() { requestGalleryPermission() }
+            override fun onClose() { hideExtremeMoment() }
+            override fun onColorSelected(profile: ExtremeColorProfile) {
+                val uri = v.currentRawUri()
+                if (uri == null) {
+                    // 无 RAW：纯换档，无预览可重显影
+                    v.onColorPreviewReady(profile, Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888))
+                    return
+                }
+                extremePreview.request(uri, profile) { bmp ->
+                    if (bmp == null) v.onColorPreviewFailed(profile)
+                    else v.onColorPreviewReady(profile, bmp)
+                }
+                prewarmExtremeBases(uri, profile)
+            }
+        }
+        v.visibility = View.GONE
+        floatStage.addView(
+            v,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        extremeMomentView = v
+
+        // 覆盖层隐藏期间显影照跑：完成/失败在主界面气泡提示（Visible 时结果呈现交给覆盖层；
+        // 本监听先于覆盖层注册，Done 会先走这里 toast，覆盖层随后 consume 归位）
+        ExtremeMomentProcessor.addListener { s ->
+            if (isExtremeVisible()) return@addListener
+            when (s) {
+                is ExtremeMomentProcessor.State.Done ->
+                    toast(
+                        if (s.savedName != null) "极致一瞬已保存：${s.savedName}"
+                        else "极致一瞬已完成（保存到相册失败）"
+                    )
+                is ExtremeMomentProcessor.State.Failed ->
+                    toast("极致一瞬处理失败：${s.message}")
+                else -> {}
+            }
+        }
+    }
+
+    private fun showExtremeMoment() {
+        val v = extremeMomentView ?: return
+        if (v.visibility == View.VISIBLE) return
+        applyExtremeSystemBars()
+        v.showEnterAnimation()
+    }
+
+    private fun hideExtremeMoment() {
+        val v = extremeMomentView ?: return
+        v.hideExitAnimation { applyImmersiveBars() }
+        // 关闭覆盖层：作废在途预览渲染并清 base/raw 缓存
+        extremePreview.clear()
+        // 显影中退出 = 转入后台：任务在 ExtremeMomentProcessor 单例上照跑，完成后自动保存
+        if (ExtremeMomentProcessor.state is ExtremeMomentProcessor.State.Running) {
+            toast("极致一瞬转入后台显影，完成后自动保存到相册")
+        }
+    }
+
+    private fun requestGalleryPermission() {
+        val perm = if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+        else android.Manifest.permission.READ_EXTERNAL_STORAGE
+        requestGalleryPerm.launch(perm)
+    }
+
+    private fun handleExtremeRawPicked(uri: Uri) {
+        val v = extremeMomentView ?: return
+        val name = queryDisplayName(uri)?.lowercase()
+        if (name == null || RAW_EXTS.none { name.endsWith(it) }) {
+            v.showImportRejected("仅支持 RAW 格式（DNG/CR3/NEF/ARW 等）")
+            return
+        }
+        v.showImportProgress()
+        Thread {
+            val neutral = loadRawPreview(uri)
+            if (neutral == null) {
+                mainHandler.post { v.showImportRejected("RAW 预览解码失败") }
+                return@Thread
+            }
+            // 预览：前段 base（按 target 缓存）+ 当前色彩档影调/暗角，与成片同源（预览不跑颗粒）
+            mainHandler.post { v.setImportStage(1) }
+            extremePreview.onNewSource(uri)
+            val profile = ExtremeColors.selected(this)
+            extremePreview.request(uri, profile) { styled ->
+                if (styled == null) {
+                    DiagLog.w("Extreme", "预览「${profile.name}」失败（DCP 缺失?），回落中性预览")
+                }
+                v.onRawPicked(uri, styled ?: neutral, neutral)
+            }
+            // 首档渲染排在前，其余档 base 随后后台补齐（切色免重跑前段）
+            prewarmExtremeBases(uri, profile)
+        }.start()
+    }
+
+    /**
+     * 极致一瞬后台预热其余档的 base（DCP 档在前 ~0.6s/档，直出档「鲜艳」殿后——
+     * 全分辨率解码 + StyleTrans 推理数秒，放最后避免占住渲染线程饿死 DCP 档）。
+     * 逐档独立入队：用户拨盘点击可插队到两档预热之间，不被整段预热阻塞。
+     */
+    private fun prewarmExtremeBases(uri: Uri, current: ExtremeColorProfile) {
+        val others = ExtremeColors.all().filter { it.id != current.id }
+        val dcp = others.filter { it.frontend == ExtremeFrontend.DCP }
+            .distinctBy { it.target }
+        val direct = others.filter { it.frontend == ExtremeFrontend.DIRECT_STYLETRANS }
+            .distinctBy { it.frontend.name }
+        extremePreview.prewarm(uri, dcp + direct)
+    }
+
+    /** P2 预览：L-M9 + 光学四件套（1600px 小图，失败静默回落中性预览）。 */
+    private fun applyPreviewStyle(neutral: Bitmap, onStage: (Int) -> Unit): Bitmap {
+        return try {
+            val t0 = System.currentTimeMillis()
+            onStage(1)   // 显色（L-M9）
+            val jpeg = ImageUtils.toJpeg(neutral, 92)
+            val lm9 = ColorEngine.process(this, jpeg, ColorEngine.Style.LM9)
+            val colored = ImageUtils.fromJpeg(lm9) ?: return neutral
+            onStage(2)   // 镀膜（影调补偿 + 光学 + 颗粒）
+            val mutable = if (colored.isMutable) colored
+            else colored.copy(Bitmap.Config.ARGB_8888, true).also { colored.recycle() }
+            // 极致一瞬专属影调/色彩补偿（不影响正常模式 L-M9）
+            ExtremeTone.apply(mutable)
+            // 预览不加「高光层」：halation 光晕 + Orton 柔光都不叠（避免预览高光发虚）
+            val coated = OpticsCoat.apply(mutable, withOrton = false, withHalation = false)
+            if (coated !== mutable) mutable.recycle()
+            // 预览颗粒弱一档（0.16 × 0.6 ≈ 0.10），预览也能看见颗粒
+            OpticsCoat.grain(coated, 0.10f)
+            DiagLog.i("Extreme", "预览 L-M9+光学+颗粒 完成 ${coated.width}x${coated.height} 耗时 ${System.currentTimeMillis() - t0}ms")
+            coated
+        } catch (t: Throwable) {
+            DiagLog.w("Extreme", "预览 L-M9+光学 失败，回落中性预览", t)
+            neutral
+        }
+    }
+
+    /** 导入期轻量 RAW 预览：优先内嵌厂商预览（按 EXIF Orientation 摆正），失败再完整解码缩略。 */
+    private fun loadRawPreview(uri: Uri): Bitmap? {
+        return try {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+            // 极致一瞬：统一用 RAW 解码（与成片一致），不用厂商内嵌预览（避免 ISP 提亮干扰）
+            val arr = RawDecoder.nativeDecodeWithThr(bytes, SettingsStore.rawThr(this)) ?: return null
+            if (arr.size < 3) return null
+            val w = arr[0]
+            val h = arr[1]
+            if (w < 1 || h < 1) return null
+            val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            full.setPixels(arr, 2, w, 0, 0, w, h)
+            val scale = 1600f / maxOf(w, h)
+            if (scale >= 1f) full else {
+                val scaled = Bitmap.createScaledBitmap(
+                    full,
+                    (w * scale).toInt().coerceAtLeast(1),
+                    (h * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+                full.recycle()
+                scaled
+            }
+        } catch (t: Throwable) {
+            DiagLog.e("Extreme", "RAW 预览解码失败", t)
+            null
+        }
+    }
+    // ==================== 极致一瞬 end ====================
+
     override fun onResume() {
         super.onResume()
+        // 深浅色三档（B0）：设置页切档/系统切换后回这里，皮肤与卡片按新档重建
+        val darkNow = LmTheme.isDark(this)
+        val themeChanged = seenDark != null && seenDark != darkNow
+        seenDark = darkNow
+        if (themeChanged) {
+            applyGlassSkin()
+            buildFilterBar(currentCategory)   // 卡片缩略底色/标签/chips 全部按新档重建
+        }
         // 设置页里导入备份后，MainActivity 还在栈下不会重建滤镜条：
         // 只有色彩库真的变了才重建一次（首次 resume 只记录基线，避免重复构建）。
         var rebuild = false
@@ -829,7 +1181,18 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             seenPinnedCross = cross
             rebuild = true
         }
+        // 设置页换了主题色档：强调色全站跟随（首次只记基线；深浅切换由上面 themeChanged 覆盖）
+        val colorId = LmTheme.themeColorPref(this)
+        if (seenColor == null) {
+            seenColor = colorId
+        } else if (colorId != seenColor) {
+            seenColor = colorId
+            rebuild = true
+            applyGlassSkin()
+        }
         if (rebuild) buildFilterBar(currentCategory)
+        // 覆盖层可见时（如从文件选择器返回）：重新压回极致系统栏，防被 onResume 重置
+        if (isExtremeVisible()) applyExtremeSystemBars()
         // 微信里复制分享指令后切回本应用：等窗口拿到焦点再读剪贴板
         // （Android 10+ 只允许有焦点的应用读剪贴板，onResume 当下还读不到）
         mainHandler.postDelayed({
@@ -850,7 +1213,6 @@ class MainActivity : AppCompatActivity(), AiUiHost {
 
     override fun onDestroy() {
         super.onDestroy()
-        mainHandler.removeCallbacks(coachAutoHide)
         mainHandler.removeCallbacks(exportOverlayTick)
         SuperResTask.removeListener(srListener)
         // Vulkan 设备与已加载的 ncnn 权重是进程级常驻资源，页面销毁时主动还回去
@@ -865,6 +1227,8 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         batchCancel = true
         cancelBatchWatchdog()
         executor.shutdownNow()
+        // 极致一瞬预览渲染器：停止接收请求（在途结果由其回调守卫回收）
+        extremePreview.shutdown()
         // 不在 onDestroy 回收位图：可能仍被 ImageView 持有，销毁到 detach 间的一帧绘制
         // 会触发 "Canvas: trying to use a recycled bitmap" 崩溃；交给 GC 兜底（预览尺寸无收益）
         // 200MP 直通源是 cache 文件，进程退出不再需要，主动删掉不占用户存储
@@ -877,6 +1241,8 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     private fun bindViews() {
         imgPreview = findViewById(R.id.imgPreview)
         txtEmpty = findViewById(R.id.txtEmpty)
+        txtExtremeHint = findViewById(R.id.txtExtremeHint)
+        txtAiHint = findViewById(R.id.txtAiHint)
         txtStyleHint = findViewById(R.id.txtStyleHint)
         progress = findViewById(R.id.progress)
         bigExportOverlay = findViewById(R.id.bigExportOverlay)
@@ -899,23 +1265,167 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         btnPerfect = findViewById(R.id.btnPerfect)
         btnHdr = findViewById(R.id.btnHdr)
         btnAdjust = findViewById(R.id.btnAdjust)
-        btnCategory = findViewById(R.id.btnCategory)
-        txtTitle = findViewById(R.id.txtTitle)
-        imgTitleArrow = findViewById(R.id.imgTitleArrow)
         btnSettings = findViewById(R.id.btnSettings)
-        txtCoach = findViewById(R.id.txtCoach)
         filterScroll = findViewById(R.id.filterScroll)
-        adjPanel = findViewById(R.id.adjPanel)
+        categoryScroll = findViewById(R.id.categoryScroll)
+        chipsContainer = findViewById(R.id.chipsContainer)
+        bottomBar = findViewById(R.id.bottomBar)
+        spaceBarA = findViewById(R.id.spaceBarA)
+        railChipsContainer = findViewById(R.id.railChipsContainer)
+        tabletBottomRow = findViewById(R.id.tabletBottomRow)
         tabletRail = findViewById(R.id.tabletToolsColumn)
         tabletFilterScroll = findViewById(R.id.tabletFilterScroll)
         tabletCol0 = findViewById(R.id.tabletCol0)
         tabletCol1 = findViewById(R.id.tabletCol1)
         tabletCol2 = findViewById(R.id.tabletCol2)
+        tabletCol3 = findViewById(R.id.tabletCol3)
         floatStage = findViewById(R.id.floatStage)
-        rowBottomPills = findViewById(R.id.rowBottomPills)
-        // 右下角色彩小字限宽（防三段长文案压住左下按钮行）：
-        // 左按钮行宽度变化（完美/HDR 显隐）与舞台尺寸变化（旋转/换档）时自动重算
-        rowBottomPills.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyHintMaxWidth() }
+        bottomChrome = findViewById(R.id.bottomChrome)
+        // 手机/平板两套调节容器
+        adjustChrome = findViewById(R.id.adjustChrome)
+        railAdjustChrome = findViewById(R.id.railAdjustChrome)
+        railAdjustFade = findViewById(R.id.railAdjustFade)
+        sbAdjustMain = findViewById(R.id.sbAdjustMain)
+        txtAdjustMainName = findViewById(R.id.txtAdjustMainName)
+        txtAdjustMainVal = findViewById(R.id.txtAdjustMainVal)
+        btnCompare = findViewById(R.id.btnCompare)
+        adjustParamScroll = findViewById(R.id.adjustParamScroll)
+        adjustParamCards = findViewById(R.id.adjustParamCards)
+        // 真透底玻璃（方案 A）：快照源 = floatStage（覆盖全舞台），只 watch 根做统一失效；
+        // 排除件：chrome 自身（展开面板/scrim 在 ensureExpandPanel 里注册）
+        blurBackdrop = BlurBackdrop(floatStage)
+        blurBackdrop.watch(floatStage)
+        // 侧栏滤镜网格的垂直渐隐（XML 自定义 View 无法直接设方向，代码补设；
+        // 此前漏设导致侧栏用水平遮罩套垂直滚动 = 上下缘硬切割）
+        findViewById<com.lmcamera.app.FadeEdgeContainer>(R.id.tabletFilterFade)
+            .fadeOrientation = com.lmcamera.app.FadeEdgeContainer.VERTICAL
+        // 侧栏调节滑杆列表的垂直渐隐（同一组件，方向 VERTICAL）
+        railAdjustFade.fadeOrientation = com.lmcamera.app.FadeEdgeContainer.VERTICAL
+        blurBackdrop.registerExclude(bottomChrome)
+        // 预览上的悬浮小件也不进模糊底图（防止玻璃里照出胶囊/箭头/提示文字的幽灵）
+        findViewById<View>(R.id.qualityColumn)?.let { blurBackdrop.registerExclude(it) }
+        findViewById<View>(R.id.btnPrev)?.let { blurBackdrop.registerExclude(it) }
+        findViewById<View>(R.id.btnNext)?.let { blurBackdrop.registerExclude(it) }
+        // 极致一瞬覆盖层（两指左滑进入；挂在 floatStage 最上层，盖住 bottomChrome）
+        initExtremeMoment()
+        // ---- 状态栏沉浸（用户定稿 2026-11-27 v3：预览容器天然覆盖状态栏区，照片进状态栏=正常绘制）----
+        // 1) 窗口全屏绘制 + 状态栏透明（导航栏保持 bg 实色，底部不沉浸）
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        val sbId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val sbPx = if (sbId > 0) resources.getDimensionPixelSize(sbId) else dp(24)
+        // 2) 舞台贴屏幕顶（不再下移补偿）：舞台范围天然含状态栏区
+        (floatStage.layoutParams as? LinearLayout.LayoutParams)?.let {
+            if (it.topMargin != 0) {
+                it.topMargin = 0
+                floatStage.layoutParams = it
+            }
+        }
+        // 3) 预览控件铺满全屏（含状态栏区）；未放大靠 fitInsetTop 让位（照片仍在状态栏下），
+        //    放大后照片可拖进透明状态栏区（view bounds 内正常绘制，不依赖越界裁剪链）
+        (imgPreview.layoutParams as? FrameLayout.LayoutParams)?.let {
+            if (it.topMargin != 0) {
+                it.topMargin = 0
+                imgPreview.layoutParams = it
+            }
+        }
+        imgPreview.fitInsetTop = sbPx   // 用户定稿：未放大 Fit 居中于状态栏之下；放大后照片可拖进透明状态栏区（穿透）
+        // 兜底：放开裁剪链（照片越界绘制到状态栏区时，父容器 clipChildren 会裁掉越界部分——
+        // rectTop 为负值时照片画在预览控件上方，必须逐层放开 clipChildren 才能透到状态栏）
+        var clipParent = imgPreview.parent as? ViewGroup
+        while (clipParent != null) {
+            clipParent.clipChildren = false
+            clipParent = clipParent.parent as? ViewGroup
+        }
+        // 4) 顶部元素避让状态栏（位置与之前一致）：画质列 + 横屏侧栏
+        findViewById<View>(R.id.qualityColumn)?.let { qc ->
+            (qc.layoutParams as? FrameLayout.LayoutParams)?.let {
+                if (it.topMargin != sbPx) {
+                    it.topMargin = sbPx
+                    qc.layoutParams = it
+                }
+            }
+        }
+        findViewById<View>(R.id.tabletToolsColumn)?.let { rail ->
+            (rail.layoutParams as? LinearLayout.LayoutParams)?.let {
+                if (it.topMargin != sbPx) {
+                    it.topMargin = sbPx
+                    rail.layoutParams = it
+                }
+            }
+        }
+
+
+        // 5) 底栏避让导航栏（手势条）：内容延伸到导航栏下后，功能键不能被盖住
+        val chromeBasePaddingBottom = bottomChrome.paddingBottom
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(bottomChrome) { v, insets ->
+            val nav = insets.getInsets(
+                androidx.core.view.WindowInsetsCompat.Type.navigationBars()
+            ).bottom
+            v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, chromeBasePaddingBottom + nav)
+            insets
+        }
+
+        // ---- 玻璃材质实色（用户定稿 2026-11-26）；BlurBackdrop 保留为全局铺图底座 ----
+        imgPreview.onBitmapChanged = { blurBackdrop.updateDebounced() }
+        categoryScroll.visibility = View.VISIBLE
+
+        // ---- 渐变体系全部移除（用户定稿）：照片贴功能键区为干净实色边界 ----
+        bottomChrome.setBackgroundColor(LmTheme.previewBg(this))
+
+        // 01（用户定稿）：照片始终不进底部功能键区——Fit 让位 + 放大也限制在干净区内
+        val syncFitInset = Runnable {
+            val inset = if (bottomChrome.visibility == View.VISIBLE) bottomChrome.height else 0
+            imgPreview.fitInsetBottom = inset
+            // 色彩小字避让（用户定稿 2026-11-30）：未放大 Fit 区额外让出小字高度 + 8dp，
+            // 小字落在照片下方空白里不再压图；放大钳制下界不变（extraFit 只影响 Fit 居中）
+            val hintH = if (txtStyleHint.visibility == View.VISIBLE) txtStyleHint.height else 0
+            imgPreview.extraFitInsetBottom = if (hintH > 0) hintH + dp(8) else 0
+            // 空态文案视觉居中（用户定稿）：上移功能区高度的一半，
+            // 落在「屏幕顶到功能区顶」这段空白区域的正中；横屏平板 inset=0 自动归位
+            // 空白态整体（导入提示 + 两指左滑/预览区上滑引导三行）统一上移，保持相对间距
+            (txtEmpty.parent as? View)?.translationY = -(inset / 2f)
+            // 色彩提示贴在功能区上缘（图片右下角、分类栏上方）
+            (txtStyleHint.layoutParams as? FrameLayout.LayoutParams)?.let {
+                val target = inset + dp(8)
+                if (it.bottomMargin != target) {
+                    it.bottomMargin = target
+                    txtStyleHint.layoutParams = it
+                }
+            }
+        }
+        bottomChrome.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncFitInset.run() }
+        bottomChrome.post(syncFitInset)
+        // 小字显隐/尺寸变化（导入显示、放大隐藏、复位恢复）→ 重算 Fit 让位
+        txtStyleHint.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncFitInset.run() }
+
+        // 顶部让位（用户定稿 2026-11-30）：未放大不进顶部画质胶囊行（光学超分/快速超分/HDR），
+        // 放大后仍可拖到屏幕顶——ZoomableImageView 的放大分支上界恒 0（屏幕顶），不受本值影响。
+        // 取「画质行内可见子项的实际底缘 + 8dp」：按钮显隐/字号变化自动跟随；
+        // 全部隐藏时退回只让状态栏（sbPx），不会凭空多留白。
+        val qualityRowView = findViewById<ViewGroup>(R.id.qualityRow)
+        val syncTopInset = Runnable {
+            val qc = findViewById<View>(R.id.qualityColumn)
+            var rowBottom = 0
+            if (qc.visibility == View.VISIBLE && qualityRowView.visibility == View.VISIBLE) {
+                for (i in 0 until qualityRowView.childCount) {
+                    val child = qualityRowView.getChildAt(i)
+                    if (child.visibility == View.VISIBLE) {
+                        rowBottom = maxOf(rowBottom, qc.top + qualityRowView.top + child.bottom)
+                    }
+                }
+            }
+            imgPreview.fitInsetTop =
+                if (rowBottom > 0) maxOf(sbPx, rowBottom + dp(8)) else sbPx
+        }
+        qualityRowView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncTopInset.run() }
+        qualityRowView.post(syncTopInset)
+
+        // 放大态显隐色彩小字（用户定稿 2026-11-30）：放大=隐藏（照片可盖住原小字区），复位=恢复
+        imgPreview.onZoomStateChanged = { refreshHintVisibility() }
+
+        // 右下角色彩小字限宽：舞台尺寸变化（旋转/换档）时自动重算
+        // （B1 起预览底部无按钮行，限宽只受舞台宽度约束，见 applyHintMaxWidth）
         floatStage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyHintMaxWidth() }
         // 记录原始文案并在限宽变化后重算语义折行（内部回写走 hintInternalSet 旁路）
         txtStyleHint.addTextChangedListener(object : TextWatcher {
@@ -927,10 +1437,6 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                 refreshHintWrap()
             }
         })
-        // 调节浮层统一挂到舞台层（预览区+右栏之上）：手机档视觉与原预览区内浮层一致，
-        // 平板横屏才能悬浮在右栏右下角（XML 里 adjPanel 的宿主是预览区，够不到右栏）
-        (adjPanel.parent as? ViewGroup)?.removeView(adjPanel)
-        floatStage.addView(adjPanel)
         sbBright = findViewById(R.id.sbBright)
         sbLum = findViewById(R.id.sbLum)
         sbHigh = findViewById(R.id.sbHigh)
@@ -964,22 +1470,24 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     // ---- 滤镜条 ----
 
     /**
-     * 分类入口：标题（文字 + 小三角）点击弹出分类列表，长按仍打开诊断日志。
-     * 冷启动按设置决定进入哪个分类。
+     * 分类入口（B1 重排）：冷启动按设置决定进入哪个分类。
+     * 分类切换入口 = 常驻 chips 行（buildFilterBar 内 buildCategoryChips 生成）；
+     * 诊断日志的隐藏入口移到「设置」胶囊长按（原顶部标题长按退役）。
      */
     private fun setupCategoryEntry() {
         // 「我的色彩」即使一个色彩都没有也常驻：它是唯一的新建入口，
         // 色彩被删光后回落 L-Moment 反而会让用户找不到「新建」，故不回落。
         currentCategory = SettingsStore.startCategory(this)
         SettingsStore.setLastCategory(this, currentCategory)
-        btnCategory.setOnClickListener { showCategoryPicker() }
-        btnCategory.setOnLongClickListener {
-            showLogDialog()
-            true
-        }
         btnSettings.setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
+        // 隐藏诊断入口（原顶部标题长按）：长按「设置」打开日志
+        btnSettings.setOnLongClickListener {
+            showLogDialog()
+            true
+        }
+        ensureExpandPanel()
         buildFilterBar(currentCategory)
     }
 
@@ -1021,7 +1529,7 @@ class MainActivity : AppCompatActivity(), AiUiHost {
 
     override fun styleCatalog(): JSONArray {
         val arr = JSONArray()
-        ColorEngine.Style.UI_VISIBLE.forEach { s ->
+        ColorEngine.Style.UI_VISIBLE.filter { styleVisible(it) }.forEach { s ->
             arr.put(JSONObject().apply {
                 put("id", s.id)
                 put("label", s.label)
@@ -1518,10 +2026,11 @@ class MainActivity : AppCompatActivity(), AiUiHost {
 
     private fun buildFilterBar(category: FilterCategory) {
         currentCategory = category
-        txtTitle.text = category.title
-        imgTitleArrow.rotation = 0f
+        // 展开面板与卡片是同一批实例：先收起（卡片搬回横滑条）再重建，避免半套卡在面板里
+        hideExpandPanel()
         filterContainer.removeAllViews()
-        tabletCol0.removeAllViews(); tabletCol1.removeAllViews(); tabletCol2.removeAllViews()
+        tabletCol0.removeAllViews(); tabletCol1.removeAllViews()
+        tabletCol2.removeAllViews(); tabletCol3.removeAllViews()
         imgByStyle.clear()
         cardViews.clear()
         cardLabels.clear()
@@ -1529,6 +2038,10 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         orderedEntries(category).forEach { addFilterCard(it) }
         filterScroll.scrollTo(0, 0)
         selectCardByEntry(currentEntry())
+        buildCategoryChips()
+        // 横屏侧栏的分类 chips 行是独立实例（buildCategoryChips 在 TABLET_LAND 直接 return），
+        // 切分类时必须同步重建，否则侧栏选中态停留在旧分类（用户反馈 bug）
+        if (currentForm == Form.TABLET_LAND) buildRailCategoryList()
     }
 
     /**
@@ -1558,11 +2071,11 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         val pinnedIds = pinned.mapTo(HashSet()) { it.id }
         val normal = when (category) {
             // L-Moment 也要能看到自己新建的色彩，否则建完只能回「我的色彩」里看；
-            // 内置部分走 category.styles（= Style.UI_VISIBLE），隐藏项自然不出现
-            FilterCategory.ALL -> category.styles.map { FilterEntry.BuiltIn(it) } +
-                customEntries()
+            // 内置部分走 category.styles（= Style.UI_VISIBLE），隐藏项与 rawOnly 项自然不出现
+            FilterCategory.ALL -> category.styles.filter { styleVisible(it) }
+                .map { FilterEntry.BuiltIn(it) } + customEntries()
             FilterCategory.CUSTOM -> customEntries()
-            else -> category.styles.map { FilterEntry.BuiltIn(it) }
+            else -> category.styles.filter { styleVisible(it) }.map { FilterEntry.BuiltIn(it) }
         }
         return buildList {
             add(FilterEntry.Orig)
@@ -1588,6 +2101,9 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         return style !in ColorEngine.Style.UI_VISIBLE
     }
 
+    /** rawOnly 风格（如 L-经典）只在 RAW 输入时出现。 */
+    private fun styleVisible(s: ColorEngine.Style): Boolean = !s.rawOnly || sourceIsRaw
+
     /**
      * 非跨分类模式下置顶项的归属判定（与分类正常区同口径）：
      * L-Moment 全量可见；自定义/模型色彩只在「我的色彩」；内置色彩在其所属分类。
@@ -1609,14 +2125,483 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         return CustomStyleStore.byId(id)?.let { FilterEntry.Custom(it.id) }
     }
 
-    /** 分类弹窗条目：全部列出，「我的色彩」即使为空也常驻（新建入口在那儿） */
-    private fun pickerCategories(): List<FilterCategory> = FilterCategory.values().toList()
-
     /** 切换分类（同一分类不重建，保留滚动位置与选中态） */
     private fun switchCategory(category: FilterCategory) {
         if (category == currentCategory) return
         SettingsStore.setLastCategory(this, category)
         buildFilterBar(category)
+    }
+
+    // ===================== B1：分类 chips 行 / 展开面板 / 底栏玻璃皮肤 =====================
+
+    /** chips 行末尾的「展开」钮：点开/收起滤镜网格玻璃面板 */
+    private fun buildCategoryChips() {
+        if (currentForm == Form.TABLET_LAND) return   // railMode 用右栏竖排列表
+        chipViews.clear()
+        chipCats.clear()
+        chipsContainer.removeAllViews()
+        FilterCategory.values().forEach { cat -> addChip(cat.title, cat, cat == currentCategory) }
+        addChip("模型", null, false)   // 模型色彩入口（原分类弹窗 footer 项，语义 = 打开另一界面）
+        chipExpand = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_down)
+            imageTintList = android.content.res.ColorStateList.valueOf(LmTheme.textPrimary(this@MainActivity))
+            scaleType = ImageView.ScaleType.CENTER
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = chipBackground()
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(4) }
+            setOnClickListener { if (expandOpen) hideExpandPanel() else showExpandPanel() }
+        }
+        GlassPressFeedback.attach(chipExpand)
+        chipsContainer.addView(chipExpand)
+        chipExpand.visibility = if (currentForm == Form.TABLET_LAND) View.GONE else View.VISIBLE
+    }
+
+    /**
+     * 分类胶囊底（2026-11-30 用户定稿）：与底栏「导入/导出/调节/设置」完全同源——
+     * surface 实底 + 1dp 描边。此前走 GlassDrawable.glass 渐变，深色档压在实底 chrome 上
+     * 比底栏更黑，两排胶囊观感不一致。只统一颜色，圆角/尺寸不动（选中态另走 primaryOn）。
+     */
+    private fun chipBackground(): GradientDrawable =
+        GlassDrawable.solid(this, LmTheme.surface(this), 18f, LmTheme.glassOutline(this))
+
+    /**
+     * 展开面板底（2026-11-30 定稿）：实色 bg + 1dp 描边，与「面板/弹窗实色化」口径一致。
+     *
+     * 原实现是 [GlassDrawable.glass] 降级档渐变——颜色在**创建那一刻**按 isDark 解析定死，
+     * 而换肤路径（onResume → applyGlassSkin）不重建面板，深色档创建的渐变会残留在浅色档，
+     * 表现为「浅色模式面板是一块深灰、卡名与底色同亮度看不清」。改实色后即使漏刷新也只是
+     * 深浅档互换（有下一次 show 兜底），不再出现半透明深灰压浅灰的错色。
+     */
+    private fun expandPanelBackground(): GradientDrawable =
+        GlassDrawable.solid(this, LmTheme.bg(this), 20f, LmTheme.glassOutline(this))
+
+    private fun addChip(label: String, cat: FilterCategory?, selected: Boolean) {
+        val chip = TextView(this).apply {
+            text = label
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setTextColor(
+                if (selected) Color.WHITE
+                else LmTheme.textSecondary(this@MainActivity)
+            )
+            typeface = Typeface.create(
+                Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL
+            )
+            background =
+                if (selected) GlassDrawable.solid(this@MainActivity, LmTheme.primaryOn(this@MainActivity), 18f)
+                else chipBackground()
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            setOnClickListener {
+                if (cat == null) openModelGallery() else switchCategory(cat)
+            }
+        }
+        GlassPressFeedback.attach(chip)
+        chipsContainer.addView(chip)
+        chipViews.add(chip)
+        chipCats.add(cat)
+    }
+
+    /** 平板侧栏：分类 chips 横滑一行（与手机 chips 同视觉语义，用户定稿替代竖排长串） */
+    private fun buildRailCategoryList() {
+        railChipsContainer.removeAllViews()
+        FilterCategory.values().forEach { cat ->
+            val selected = cat == currentCategory
+            val chip = TextView(this).apply {
+                text = cat.title
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                setTextColor(
+                    if (selected) Color.WHITE
+                    else LmTheme.textSecondary(this@MainActivity)
+                )
+                typeface = Typeface.create(
+                    Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL
+                )
+                background =
+                    if (selected) GlassDrawable.solid(this@MainActivity, LmTheme.primaryOn(this@MainActivity), 18f)
+                    else chipBackground()
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+                setOnClickListener { switchCategory(cat) }
+            }
+            GlassPressFeedback.attach(chip)
+            railChipsContainer.addView(chip)
+        }
+        val modelChip = TextView(this).apply {
+            text = "模型"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setTextColor(LmTheme.textSecondary(this@MainActivity))
+            background = chipBackground()
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { openModelGallery() }
+        }
+        GlassPressFeedback.attach(modelChip)
+        railChipsContainer.addView(modelChip)
+    }
+
+    // ---- 滤镜展开玻璃面板（用户拍板 A：弹层；复用同一批卡片实例） ----
+
+    /**
+     * 展开面板一次性构建（用户定稿重做）：
+     * - scrim 改全透明（无遮罩视觉，仅承接「点面板外=收起」）；
+     * - 三列网格（用户拍板：两列空间利用率低）+ 内容超高时面板内滚动（≤65% 屏高）；
+     * - 面板底缘对齐悬浮 chrome 顶（随 chrome 布局实时对齐，OnLayoutChangeListener）；
+     * - 底色实色化（[expandPanelBackground]：bg + 1dp 描边；换肤由 applyGlassSkin / show 刷新）。
+     */
+    private fun ensureExpandPanel() {
+        if (this::expandPanel.isInitialized) return
+        val scrim = View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.TRANSPARENT)
+            isClickable = true
+            setOnClickListener { hideExpandPanel() }
+            visibility = View.GONE
+        }
+        expandScrim = scrim
+        floatStage.addView(scrim)
+
+        expandCol0 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        expandCol1 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginStart = dp(8) }
+        }
+        expandCol2 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginStart = dp(8) }
+        }
+        expandCol3 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginStart = dp(8) }
+        }
+        val cols = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(expandCol0)
+            addView(expandCol1)
+            addView(expandCol2)
+            addView(expandCol3)
+        }
+        // 内容超高时面板内滚动（底缘渐隐，≤65% 屏高）
+        val scroller = MaxHeightNestedScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            isVerticalScrollBarEnabled = false
+        }
+        scroller.addView(cols)
+        val fadeWrap = FadeEdgeContainer(this).apply {
+            fadeOrientation = FadeEdgeContainer.VERTICAL
+            fadeFraction = 0.08f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        fadeWrap.addView(scroller)
+        expandScroll = scroller
+        expandPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = expandPanelBackground()
+            elevation = dp(12).toFloat()
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            ).apply {
+                leftMargin = dp(12)
+                rightMargin = dp(12)
+            }
+            addView(fadeWrap)
+        }
+        blurBackdrop.registerExclude(expandPanel)
+        blurBackdrop.registerExclude(scrim)
+        floatStage.addView(expandPanel)
+        // 面板底缘实时对齐悬浮 chrome 顶（chips/滤镜行/底栏高度随显隐变化）
+        bottomChrome.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (expandOpen) alignExpandPanelToChrome()
+        }
+    }
+
+    /** 面板底边距 = 悬浮 chrome 高 + 8dp（chrome 未布局时兜底 8dp） */
+    private fun alignExpandPanelToChrome() {
+        if (!this::expandPanel.isInitialized) return
+        val lp = expandPanel.layoutParams as? FrameLayout.LayoutParams ?: return
+        val inset = dp(8) + if (bottomChrome.visibility == View.VISIBLE) bottomChrome.height else 0
+        if (lp.bottomMargin != inset) {
+            lp.bottomMargin = inset
+            expandPanel.layoutParams = lp
+        }
+    }
+
+    /** 展开动画与卡片搬家：手机/回落档 3 列网格（用户定稿），选中态/点击/长按与横滑条完全同源 */
+    private fun showExpandPanel() {
+        if (currentForm == Form.TABLET_LAND) return
+        ensureExpandPanel()
+        // 打开时兜底刷一次底色：覆盖任何绕过 applyGlassSkin 的换肤路径（成本一次 new drawable）
+        expandPanel.background = expandPanelBackground()
+        expandOpen = true
+        // 卡片搬进三列（i%3），卡宽 104dp 铺满面板宽：预览图相同、更易比较
+        expandCol0.removeAllViews()
+        expandCol1.removeAllViews()
+        expandCol2.removeAllViews()
+        expandCol3.removeAllViews()
+        cardViews.forEachIndexed { i, card ->
+            (card.parent as? ViewGroup)?.removeView(card)
+            card.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+            // 用户定稿：竖屏展开面板四列（卡宽随列自适应）
+            (when (i % 4) {
+                1 -> expandCol1
+                2 -> expandCol2
+                3 -> expandCol3
+                else -> expandCol0
+            }).addView(card)
+        }
+        expandScrim?.visibility = View.VISIBLE
+        expandPanel.visibility = View.VISIBLE
+        // 面板底缘对齐悬浮 chrome 顶；内容超高时内部滚动（≤65% 屏高）
+        alignExpandPanelToChrome()
+        expandScroll.maxHeight = (resources.displayMetrics.heightPixels * 0.65f).toInt()
+        expandScroll.scrollTo(0, 0)
+        chipExpand.animate().rotation(180f).setDuration(160)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        expandPanel.translationY = LmTheme.dp(this, GlassMotion.PANEL_RISE_DP).toFloat()
+        expandPanel.alpha = 0f
+        expandPanel.animate().translationY(0f).alpha(1f)
+            .setDuration(GlassMotion.OVERLAY_ENTER_MS)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
+            .start()
+    }
+
+    private fun hideExpandPanel() {
+        if (!this::expandPanel.isInitialized || !expandOpen) return
+        expandOpen = false
+        if (this::chipExpand.isInitialized) {
+            chipExpand.animate().rotation(0f).setDuration(160)
+                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        }
+        expandScrim?.visibility = View.GONE
+        expandPanel.animate().translationY(LmTheme.dp(this, GlassMotion.PANEL_FALL_DP).toFloat())
+            .alpha(0f)
+            .setDuration(GlassMotion.OVERLAY_EXIT_MS)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
+            .withEndAction {
+                expandPanel.visibility = View.GONE
+                // 卡片搬回横滑条（moveCardsToBar 会按档位恢复卡宽），选中态已在实例上保持；
+                // railMode 档卡片已在三列网格，不再搬
+                if (currentForm != Form.TABLET_LAND) moveCardsToBar()
+            }
+            .start()
+    }
+
+    // ---- 底栏功能键搬家（railMode：四键进侧栏底行；其余档回底栏原位） ----
+
+    /** 平板侧栏底行（用户定稿回退）：恢复「图标+文字」玻璃胶囊，与竖屏底栏同款同尺寸 */
+    private fun movePillButtonsToRail() {
+        tabletBottomRow.removeAllViews()
+        listOf(btnImport, btnAdjust, btnSettings, btnExport).forEach { v ->
+            (v.parent as? ViewGroup)?.removeView(v)
+        }
+        deiconify(btnImport, "导入", R.drawable.ic_import)
+        deiconify(btnExport, "导出", R.drawable.ic_export)
+        deiconify(btnAdjust, "调节", null)
+        deiconify(btnSettings, "设置", null)
+        tabletBottomRow.addView(btnImport, railPillLp(0, false))
+        tabletBottomRow.addView(btnExport, railPillLp(dp(8), false))
+        tabletBottomRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        tabletBottomRow.addView(btnAdjust, railPillLp(0, true))
+        tabletBottomRow.addView(btnSettings, railPillLp(dp(8), true))
+    }
+
+    /** 回底栏：恢复文字 + 图标位（导入/导出图标在文字左；调节/设置无图标） */
+    private fun deiconify(v: TextView, label: String, iconRes: Int?) {
+        v.text = label
+        if (iconRes != null) {
+            val d = androidx.core.content.ContextCompat.getDrawable(this, iconRes)!!.mutate()
+            d.setTintList(android.content.res.ColorStateList.valueOf(LmTheme.textPrimary(this)))
+            v.setCompoundDrawablesWithIntrinsicBounds(d, null, null, null)
+        } else {
+            v.setCompoundDrawablesWithIntrinsicBounds(null, null, null, null)
+        }
+        v.gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun movePillButtonsToBar() {
+        if (btnImport.parent === bottomBar && bottomBar.childCount >= 5) return
+        // 崩溃修复（横屏→竖屏闪退）：四键此刻挂在 tabletBottomRow 里，必须先脱离旧父容器，
+        // 否则 addView 抛 "The specified child already has a parent"
+        listOf(btnImport, btnExport, btnAdjust, btnSettings).forEach { v ->
+            (v.parent as? ViewGroup)?.removeView(v)
+        }
+        bottomBar.removeAllViews()
+        // 用户定稿：左组 = 导入+导出相邻；右组 = 调节+设置；图标统一在文字左
+        deiconify(btnImport, "导入", R.drawable.ic_import)
+        deiconify(btnExport, "导出", R.drawable.ic_export)
+        deiconify(btnAdjust, "调节", null)
+        deiconify(btnSettings, "设置", null)
+        bottomBar.addView(btnImport, barPillLp(0, false))
+        bottomBar.addView(btnExport, barPillLp(dp(8), false))
+        bottomBar.addView(spaceBarA, LinearLayout.LayoutParams(0, 1, 1f))
+        bottomBar.addView(btnAdjust, barPillLp(0, true))
+        bottomBar.addView(btnSettings, barPillLp(dp(8), true))
+    }
+
+    /** 侧栏圆钮：44dp 方形（圆角=半高圆由 glassBlurred 22f 提供） */
+    /** 侧栏底行胶囊：与竖屏底栏同尺寸 */
+    // 底栏/侧栏四键统一 32dp 高（与分类胶囊一致，用户定稿）
+    private fun railPillLp(startMargin: Int, fixedHeight: Boolean) = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        dp(32)
+    ).apply {
+        marginStart = startMargin
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun barPillLp(startMargin: Int, fixedHeight: Boolean) = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        dp(32)
+    ).apply { marginStart = startMargin }
+
+    // ---- 玻璃皮肤（深浅色实时取色；onCreate / onResume 档位变化 / 换肤时调用） ----
+
+    /** 全屏玻璃皮肤：底色/状态栏/预览底/底栏/画质胶囊/调节面板，一次刷齐 */
+    /** 色彩小字显隐单点（用户定稿 2026-11-30）：有图且未放大才显示；放大时隐藏 */
+    private fun refreshHintVisibility() {
+        if (originalBytes != null && !imgPreview.isZoomed()) txtStyleHint.visible()
+        else txtStyleHint.gone()
+    }
+
+    private fun applyGlassSkin() {
+        val dark = LmTheme.isDark(this)
+        findViewById<View>(R.id.rootMain)?.setBackgroundColor(LmTheme.bg(this))
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(LmTheme.bg(this)))
+        window.statusBarColor = LmTheme.bg(this)
+        // 指引挂载期间导航栏跟随覆盖层暗房黑（由 OnboardingOverlay 设置/还原），
+        // 此处跳过写入，避免本方法在 onCreate/onResume 后段把颜色刷回主题底色
+        if (!OnboardingOverlay.isActive(this)) window.navigationBarColor = LmTheme.bg(this)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark       // 浅色底 → 深色图标
+            isAppearanceLightNavigationBars = !dark
+        }
+        // 极致一瞬引导行用徕卡红强调（用户拍板 2026-12-02：仅此一行，其余两行保持灰）
+        txtExtremeHint.setTextColor(LmTheme.primaryOn(this))
+        // 预览区底色（用户拍板：深=纯黑 / 浅=#F2F4F7）
+        (imgPreview.parent as? View)?.setBackgroundColor(LmTheme.previewBg(this))
+        // 状态栏区域底色：rootMain 刷主题底色（状态栏透明后露出的是它，不能留黑条）
+        findViewById<View>(R.id.rootMain)?.setBackgroundColor(LmTheme.previewBg(this))
+        // 功能区整块实色底（用户定稿：图片不透过功能区），与预览区同色保持一体
+        bottomChrome.setBackgroundColor(LmTheme.previewBg(this))
+        // 02（用户定稿）：平板侧栏底色 = 预览区底色（同一个背景，不做玻璃底/不加 tint），
+        // 玻璃材质只用于侧栏内部控件（chips/滤镜卡/按钮胶囊）
+        tabletRail.background = null
+        tabletRail.setBackgroundColor(LmTheme.previewBg(this))
+        // 底栏四键（图标胶囊：导入/导出带 compound icon）——真透底玻璃（方案 A）
+        styleBarPill(btnImport, true, R.drawable.ic_import, false)
+        styleBarPill(btnExport, true, R.drawable.ic_export, false)
+        styleBarPill(btnAdjust, false, 0, false)
+        styleBarPill(btnSettings, false, 0, false)
+        // 画质胶囊行（预览顶部悬浮，直接压在照片上 → 透底）
+        listOf(btnPerfect, btnSuperRes, btnSuperResFast, btnHdr, txtBatchIndex).forEach {
+            styleQualityPill(it)
+        }
+        // 分类 chips：整行重建（addChip 内已分流选中/未选中）
+        buildCategoryChips()
+        // 展开面板是一次性创建的覆盖层，不随卡片重建；换肤必须显式刷底色，
+        // 否则深色档创建的底色会残留到浅色档（用户反馈：浅色面板成一块深灰）
+        if (this::expandPanel.isInitialized) expandPanel.background = expandPanelBackground()
+        // 调节区：滑杆皮肤换主题 tint + 手机大滑杆/参数卡着色 + 页签选中态恢复
+        restyleAdjPanelTree()
+        styleCompareButton()
+        // 色彩小字随主题（用户定稿 2026-11-30）：深=白字+深阴影（压照片可读，现状）；
+        // 浅=黑字（textPrimary）+白描边阴影（dy=0，黑字配深阴影会糊成一团）
+        val hintDark = LmTheme.isDark(this)
+        txtStyleHint.setTextColor(if (hintDark) Color.WHITE else LmTheme.textPrimary(this))
+        if (hintDark) txtStyleHint.setShadowLayer(6f, 0f, 2f, 0x99000000.toInt())
+        else txtStyleHint.setShadowLayer(4f, 0f, 0f, 0xB3FFFFFF.toInt())
+    }
+
+    // （渐变体系已全部移除，用户定稿：照片贴功能键区/状态栏为干净实色边界）
+
+    private fun styleBarPill(v: TextView, withIcon: Boolean, iconRes: Int, iconEnd: Boolean) {
+        // 四键统一 32dp 高 → 圆角固定 16（=半高，完整胶囊）；纯色实底 + 1dp 描边（与分类胶囊/画质按键统一）
+        v.background = GlassDrawable.solid(this, LmTheme.surface(this), 16f, LmTheme.glassOutline(this))
+        v.setTextColor(LmTheme.textPrimary(this))
+        if (withIcon && iconRes != 0) {
+            val icon = androidx.core.content.ContextCompat.getDrawable(this, iconRes)!!.mutate()
+            icon.setTint(LmTheme.textPrimary(this))
+            if (iconEnd) {
+                v.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, icon, null)
+            } else {
+                v.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
+            }
+            v.compoundDrawablePadding = dp(6)
+        }
+    }
+
+    /** 画质胶囊：与底栏四键完全同规格（16f 圆角 + 1dp 描边 + 固定 32dp 高），用户定稿 2026-11-27 */
+    private fun styleQualityPill(v: TextView) {
+        (v.layoutParams as? LinearLayout.LayoutParams)?.let {
+            if (it.height != dp(32)) {
+                it.height = dp(32)
+                v.layoutParams = it
+            }
+        }
+        v.gravity = Gravity.CENTER
+        v.background = GlassDrawable.solid(this, LmTheme.surface(this), 16f, LmTheme.glassOutline(this))
+        v.setTextColor(LmTheme.textPrimary(this))
+    }
+
+    /** 调节区内容重着色：文字接 token、滑杆皮肤换主题 tint，随后数值列状态色由 styleVal 恢复 */
+    private fun restyleAdjPanelTree() {
+        fun walk(v: View) {
+            when (v) {
+                is TextView -> v.setTextColor(LmTheme.textPrimary(this))
+                is SeekBar -> applySliderSkin(v)
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        walk(railAdjustChrome)          // 平板 14 条滑杆（页签 TextView 会被随后的 selectAdjPage 覆盖选中态）
+        applySliderSkin(sbAdjustMain)   // 手机大滑杆
+        txtAdjustMainName.setTextColor(LmTheme.textPrimary(this))
+        txtAdjustMainVal.setTextColor(LmTheme.textPrimary(this))
+        if (adjTabViews.isNotEmpty()) {
+            adjTabViews.forEach { it.setTextColor(LmTheme.textSecondary(this)) }
+            railAdjTabViews.forEach { it.setTextColor(LmTheme.textSecondary(this)) }
+            selectAdjPage(adjPageIdx)
+        }
+        updateLumBarUi()   // 数值列状态色/滑杆进度统一回写（styleVal 已主题化）
+    }
+
+    /** 调节区操作钮着色：对比/重置 = 玻璃胶囊 + 主文字色；撤销 = 主题色强调（浅色下不再白字隐形） */
+    private fun styleCompareButton() {
+        btnCompare.background = GlassDrawable.glass(this, 18f)
+        btnCompare.setTextColor(LmTheme.textPrimary(this))
+        findViewById<TextView>(R.id.btnAdjReset)?.apply {
+            background = GlassDrawable.glass(this@MainActivity, 18f)
+            setTextColor(LmTheme.textPrimary(this@MainActivity))
+        }
+        findViewById<TextView>(R.id.adjUndoBtn)?.setTextColor(LmTheme.primaryOn(this))
     }
 
     /** 按风格恢复选中态：不在当前分类内则全部不高亮 */
@@ -1652,31 +2637,8 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             wbTemp != 0 || wbTint != 0 || monoLevel != 0 || grainLevel != 0 ||
             vignetteLevel != 0 || lutStrength != 100
 
-    private fun showCategoryPicker() {
-        if (categoryPopup != null) return
-        imgTitleArrow.animate().rotation(180f).setDuration(120).start()
-        // 计数口径跟着列表走：L-Moment 与「我的色彩」都含模型色彩
-        val customCount = CustomStyleStore.count()
-        categoryPopup = CategoryPopup.show(
-            anchor = btnCategory,
-            items = pickerCategories().map {
-                CategoryPopup.Item(it.id, it.title, it.subtitle(customCount))
-            },
-            selectedId = currentCategory.id,
-            onDismiss = {
-                categoryPopup = null
-                imgTitleArrow.animate().rotation(0f).setDuration(120).start()
-            },
-            // 分隔线之后的独立入口：语义是打开另一个界面，不是切分类
-            footer = listOf(CategoryPopup.Item(modelEntryId, "模型色彩", ""))
-        ) { item ->
-            if (item.id == modelEntryId) {
-                openModelGallery()
-            } else {
-                FilterCategory.fromId(item.id)?.let { switchCategory(it) }
-            }
-        }
-    }
+    // （B1）showCategoryPicker 已删除：分类切换与「模型色彩」入口都由常驻 chips 行承担
+    // （buildCategoryChips / buildRailCategoryList），CategoryPopup 保留供设置页选择器使用。
 
     // ---- 模型色彩（独立界面 ModelActivity） ----
 
@@ -1734,12 +2696,13 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         val tdp = thumbSizeDp()
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(cardInsetH, dp(8), cardInsetH, dp(8))
+            gravity = Gravity.CENTER_HORIZONTAL
+            // 同心圆角：外层卡 padding = 内外圆角差；标签也落在外层里（截图口径）
+            setPadding(cardInsetH, cardInsetH, cardInsetH, dp(6))
             layoutParams = LinearLayout.LayoutParams(
                 if (cardW == 0) LinearLayout.LayoutParams.MATCH_PARENT else dp(cardW),
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { if (cardW == 0) bottomMargin = dp(8) }   // 三列竖排的卡间距
+            ).apply { if (cardW == 0) bottomMargin = dp(8) }   // 网格竖排的卡间距
         }
         val tv = TextView(this).apply {
             text = when {
@@ -1751,9 +2714,9 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             // 卡片宽 72dp：不锁单行的话长名字会换行把卡片撑高，同排高度就参差了
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(LmTheme.textSecondary(this@MainActivity))
             gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, 0)
+            setPadding(dp(2), dp(6), dp(2), 0)
         }
 
         if (entry is FilterEntry.Create) {
@@ -1761,38 +2724,45 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                 text = "+"
                 textSize = 26f
                 gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#8E8E93"))
-                background = roundedRect(0xFF232326.toInt(), thumbCorner)
-                layoutParams = LinearLayout.LayoutParams(dp(tdp), dp(tdp))
+                setTextColor(LmTheme.textSecondary(this@MainActivity))
+                // 内圈同心圆角 = 外圈 − padding
+                background = roundedRect(LmTheme.surface(this@MainActivity), thumbCorner)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(tdp)
+                )
             })
         } else if (entry is FilterEntry.Ai) {
-            // AI 入口卡：描边 + ✨，与色彩卡区分（"选现成的" vs "让 AI 来"）
+            // AI 入口卡：描边 + ✦，与色彩卡区分（内圈同心圆角）
             card.addView(TextView(this).apply {
                 text = "✦"
                 textSize = 22f
                 gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#F2F2F2"))
+                setTextColor(LmTheme.textPrimary(this@MainActivity))
                 background = GradientDrawable().apply {
                     cornerRadius = thumbCorner.toFloat()
-                    setColor(Color.parseColor("#1A1A1D"))
-                    setStroke(dp(1), Color.parseColor("#59FFFFFF"))
+                    setColor(LmTheme.surface(this@MainActivity))
+                    setStroke(dp(1), LmTheme.glassOutline(this@MainActivity))
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(tdp), dp(tdp))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(tdp)
+                )
             })
         } else {
             val img = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                // 内圈圆角 = 选中框外圈 − 卡片内边距，与选中框同心（同半径会显得角部外扩）
-                background = roundedRect(0xFF232326.toInt(), thumbCorner)
-                // background 只画了圆角底色，CENTER_CROP 的位图仍按矩形铺满会盖住四角，
-                // 靠 outline 裁切让预览画面本身也是圆角（圆角与 background 同为 thumbCorner）
+                // 内圈同心圆角 = 外圈(12dp) − padding(6dp) = 6dp，与外圈圆角同心
+                background = roundedRect(LmTheme.surface(this@MainActivity), thumbCorner)
                 clipToOutline = true
             }
-            // 用 FrameLayout 包一层只为叠「模型」角标，几何随档位缩略图尺寸
+            // 用 FrameLayout 包一层只为叠「模型」角标；宽自动填满（三边间隙恒等），高按档位
             val holder = FrameLayout(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(tdp), dp(tdp))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(tdp)
+                )
             }
-            holder.addView(img, FrameLayout.LayoutParams(dp(tdp), dp(tdp)))
+            holder.addView(img, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ))
             if ((entry as? FilterEntry.Custom)?.let {
                     CustomStyleStore.byId(it.styleId)?.kind
                 } == StyleKind.MODEL) {
@@ -1857,6 +2827,8 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         } else {
             filterContainer.addView(card)
         }
+        // 规范 §1 路线 2：无 ripple + 按压缩放（卡片含长按菜单，反馈走缩放不与 ripple 冲突）
+        GlassPressFeedback.attach(card)
         cardViews.add(card)
         cardLabels.add(tv)
         cardEntries.add(entry)
@@ -2163,16 +3135,16 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             isSingleLine = true
             filters = arrayOf<InputFilter>(InputFilter.LengthFilter(maxStyleNameLen))
             textSize = 16f
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(LmTheme.textPrimary(this@MainActivity))
+            setHintTextColor(LmTheme.textTertiary(this@MainActivity))
             hint = "色彩名称"
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedRect(0xFF232326.toInt(), dp(10).toFloat())
+            background = roundedRect(LmTheme.surface(this@MainActivity), dp(10).toFloat())
         }
         val counter = TextView(this).apply {
             text = "${def.name.length}/$maxStyleNameLen"
             textSize = 11f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(LmTheme.textSecondary(this@MainActivity))
             gravity = Gravity.END
             setPadding(0, dp(6), dp(4), 0)
         }
@@ -2296,13 +3268,19 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     }
 
     private fun selectCard(index: Int) {
+        // 同心圆角选中态（用户定稿）：外层卡 = **实红底**（徕卡红）+ 内层缩略图同心圆角；
+        // 标签在红底上走白字（红底白字），未选中外层透明
         cardViews.forEachIndexed { i, card ->
             card.background = if (i == index) {
-                roundedRect(0x33FF3B30.toInt(), cardCorner)
+                roundedRect(LmTheme.primaryOn(this), cardCorner)
             } else {
                 null
             }
-            cardLabels[i].setTextColor(if (i == index) Color.WHITE else Color.parseColor("#8E8E93"))
+        }
+        cardLabels.forEachIndexed { i, label ->
+            label.setTextColor(
+                if (i == index) Color.WHITE else LmTheme.textSecondary(this)
+            )
         }
     }
 
@@ -2312,6 +3290,17 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         super.onNewIntent(intent)
         setIntent(intent)                 // 让 getIntent() 与最新一次分享一致
         handleSharedIntent(intent)
+        // 调试/自动化通道（仅 debuggable 生效，release 恒忽略）：adb 直开极致一瞬与注入 RAW，
+        // 免双指手势 / SAF 选文件（真机自动化验收用；双指左滑入口不变）
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            if (!srBusy && intent.getBooleanExtra("debug_show_extreme", false)) {
+                showExtremeMoment()
+            }
+            val extImport = intent.getStringExtra("debug_extreme_import")
+            if (!srBusy && extImport != null && isExtremeVisible()) {
+                handleExtremeRawPicked(Uri.parse(extImport))
+            }
+        }
     }
 
     /** 分享导入：解析 uri 后交给既有导入链；画质任务在途时拦截（长任务完成会接管预览） */
@@ -2434,7 +3423,11 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                 rawPreviewJpeg = null
                 rawLinearLuma = null
                 if (isRaw) {
-                    val r = decodeRaw(bytes)
+                    // RAW 位置补全：开关开且源 DNG 缺 GPS 时才去查伴生 JPG（小米专业模式 DNG 不写 GPS）
+                    val gpsFillOn = SettingsStore.rawGpsFillEnabled(this)
+                    val r = decodeRaw(bytes) {
+                        if (gpsFillOn) readCompanionExifHeader(uri) else null
+                    }
                     if (r == null) {
                         DiagLog.e("Import", "RAW 解码失败")
                         mainHandler.post {
@@ -2591,6 +3584,8 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                     // 完美档完整管线需要原始 DNG：这里只记源，用时再重读（不常驻大字节）
                     sourceUri = uri
                     sourceIsRaw = isRaw
+                    // 新图不是 RAW 时，若当前风格是 rawOnly（L-经典）则回落到默认
+                    if (!isRaw && currentStyle?.rawOnly == true) currentStyle = null
                     perfectBytes = null
                     perfectStyle = null
                     perfectApplied = false
@@ -2607,14 +3602,14 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                         updateLumBarUi()
                         // 调节入口对所有导入开放（RAW/JPG/HEIF）；管线作用在工作字节上，与输入格式无关
                         btnAdjust.visible()
-                        adjPanel.gone()
-                        adjOpenState[currentForm] = false
-                        adjScrim?.visibility = View.GONE
+                        setAdjMode(false)
                         hideUndoInHeader()
                         // AI 对话跨图保留（用户要求）：只提示上下文切换，不清历史
                         aiSheet?.onImageChanged()
                         aiSheet?.dismiss()
                         txtEmpty.gone()
+                        txtExtremeHint.gone()   // 有图时空态提示三行一起隐藏（此前漏隐藏会叠在照片上）
+                        txtAiHint.gone()
                         imgPreview.setImageBitmap(originalBitmap ?: preview)
                         // 视图已换到新图，才可以回收旧图；归属仍在批量条目里的不回收（切回去还要用）
                         if (prevOriginal !== preview && !isCachedByBatch(prevOriginal)) prevOriginal?.recycle()
@@ -2625,6 +3620,23 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                         // 此时 pendingHdr / fullResHdr 已赋值，仅按「源图自带 HDR」决定是否隐藏
                         updateHdrVisibility()
                         setPerfectButton(perfectApplied)
+                        // sourceIsRaw 已更新：重建滤镜条，rawOnly 风格（L-经典）立即出现/消失
+                        buildFilterBar(currentCategory)
+                        // 后台预热 DCP 预览缓存（解码/桥接/校准基准全填满）：
+                        // 用户之后点击任何 DCP 风格，预览秒出（Lightroom 式后台渲染）
+                        if (sourceIsRaw) {
+                            Thread {
+                                // 后台优先级：预热不与主线程/UI 抢 CPU（避免"越来越慢"）
+                                android.os.Process.setThreadPriority(
+                                    android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                                for (t in listOf("m9", "gr3", "q3")) {
+                                    runCatching { renderLClassicPreview(t) }
+                                }
+                                runCatching { renderLClassicPreview("gr3", bw = true) }
+                                // 完美 M9 直出链预览预热：点击卡片时秒出（失败静默，点击时回退 M9D）
+                                runCatching { originalBytes?.let { renderPerfectDirectPreview(it) } }
+                            }.start()
+                        }
                         updatePerfectVisibility(currentStyle)
                         txtStyleHint.text = "原图"
                         selectCard(0)
@@ -2637,6 +3649,7 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                         val rawTag = when (SettingsStore.rawThrLevel(this)) {
                             1 -> " · 提亮"
                             2 -> " · 强力提亮"
+                            RawToneMap.SMART_LEVEL -> " · 智能"
                             else -> ""
                         }
                         if (fullResFileLocal != null) {
@@ -2800,6 +3813,8 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         srBakedStyle = item.srBakedStyle
         sourceUri = item.sourceUri
         sourceIsRaw = item.sourceIsRaw
+        // 会话恢复同样遵守 rawOnly：JPG 条目不能停留在 L-经典
+        if (!sourceIsRaw && currentStyle?.rawOnly == true) currentStyle = null
         // 热状态
         originalBytes = hot.workBytes
         workWidth = hot.workW
@@ -3005,10 +4020,10 @@ class MainActivity : AppCompatActivity(), AiUiHost {
      */
     private fun refreshAfterSwitch(rebuildThumbs: Boolean) {
         txtEmpty.gone()
+        txtExtremeHint.gone()   // 有图时空态提示三行一起隐藏（此前漏隐藏会叠在照片上）
+        txtAiHint.gone()
         btnAdjust.visible()
-        adjPanel.gone()
-        adjOpenState[currentForm] = false
-        adjScrim?.visibility = View.GONE
+        setAdjMode(false)
         hideUndoInHeader()
         txtStyleHint.visible()
         btnSuperRes.visible()
@@ -3146,10 +4161,14 @@ class MainActivity : AppCompatActivity(), AiUiHost {
      * 的 AnalogBalance 过度增益）+ 色彩增强链（自动曝光/阴影提升/对比度/饱和度/高光压缩）。
      * 返回 (预览Bitmap, 处理输入JPEG)，失败返回 null。
      */
-    private fun decodeRaw(bytes: ByteArray): Triple<Bitmap, ByteArray, RawToneMap.Lin16?>? {
+    private fun decodeRaw(
+        bytes: ByteArray,
+        companionExif: (() -> ByteArray?)? = null
+    ): Triple<Bitmap, ByteArray, RawToneMap.Lin16?>? {
         // 解码亮度档位：按机型记忆；默认「提亮」(level 1，2026-10-22 改定，旧版默认标准)。
-        // 提亮/强力提亮改走「线性解码 + 自适应软肩曲线」（同亮度下削顶从 2.24% 降到 0.34%），
-        // 标准档仍走原 thr 路径逐字节不变；新路径失败时回落原路径保证可用。
+        // 提亮/强力/智能改走「线性解码 + 内嵌预览分位匹配」（同亮度下削顶从 2.24% 降到 0.34%），
+        // 智能档在 RawToneMap 内按图现算强度；标准档仍走原 thr 路径逐字节不变；
+        // 新路径失败时回落原 thr 路径保证可用。
         val level = SettingsStore.rawThrLevel(this)
         var lin16: RawToneMap.Lin16? = null
         val decoded = if (RawToneMap.isEnabled(level)) {
@@ -3180,7 +4199,11 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         // 不回填的后果（2026-10-29 核实）：本工作字节后续所有 copyExif 的源头都是空元数据 →
         // 导出丢机型/拍摄参数/GPS，且 ExportMark 因找不到 APP1 连徽章 tag 都无处追加。
         // Orientation 强制 1：像素已由 LibRaw 摆正，沿用源值会让 normalizeExifOrientation 二次旋转。
-        val work = ExifTransplant.copy(this, bytes, ImageUtils.toJpeg(base, 95), "1")
+        // 小米专业模式的 DNG 不写 GPS/镜头/焦距：主源缺 GPS 时才从同目录伴生 JPG 补
+        // （自带 GPS 的 RAW 不会触发 companionExif，零额外查询、零行为变化）
+        val work = ExifTransplant.copyWithCompanion(
+            this, bytes, ImageUtils.toJpeg(base, 95), "1", companionExif
+        )
         if (p !== base) base.recycle()
         // P2：登记 16-bit 基准、解码档位与内嵌预览（导出重放校验用）；非提亮档为 null
         rawLin16 = lin16
@@ -3189,7 +4212,8 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     }
 
     /**
-     * 提亮档专用解码：LibRaw 线性 sRGB 16bit → 自适应软肩曲线 → ARGB。
+     * 提亮/强力/智能档专用解码：LibRaw 线性 sRGB 16bit → 预览分位匹配（智能档现算强度，
+     * 无预览时回落软肩曲线）→ ARGB。
      * 失败（native 解码异常 / 曲线异常）返回 null，由 [decodeRaw] 回落原 thr 路径。
      */
     private fun decodeLinearTone(bytes: ByteArray, level: Int): Pair<IntArray, RawToneMap.Lin16?>? {
@@ -3236,6 +4260,7 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         // PSEUDO_LEVEL（JPG/HEIF 伪 RAW）：paramsOf(3)==null → mapInPlace 首行直接返回 false，
         // 不做 RAW 提亮曲线、也不做内嵌预览分位匹配（对已成片两者都无意义），
         // 只在 16-bit 线性域套七档 —— 这正是伪 RAW 想要的部分。
+        // 智能档（4）走正常分支：用同一份直方图 + 内嵌预览重算强度，保证与导入同源。
         val pseudo = level == RawToneMap.PSEUDO_LEVEL
         if (!pseudo && (!RawToneMap.isEnabled(level) || rawPreviewJpeg == null)) return null
         return try {
@@ -3316,28 +4341,17 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     }
 
     /**
-     * 首次进入的一次性免责声明：非商业学习用途、算法与模型均为社区公开资料整合
-     * （开发者非作者）、异议即删。不可取消绕过，点「我已知晓」落盘后永不再弹
-     * （复刻 [showRawHintIfNeeded] 的一次性标记先例）。
+     * 首次启动「显影仪式」新手指引（[OnboardingOverlay]）：屏 0 为使用须知
+     * （文案与旧版逐字一致、不可跳过），屏 1~3 可跳过，收尾屏「开始使用」统一
+     * 落盘 disclaimer_shown + onboarding_shown。老用户（已确认过声明）升级后
+     * 不再出现；设置页「新手指引」行可重置标记重看。
      */
-    private fun maybeShowDisclaimer() {
-        if (SettingsStore.isDisclaimerShown(this)) return
-        SettingsStore.markDisclaimerShown(this)
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle("使用须知")
-            .setMessage(
-                "本应用由个人开发者免费制作与分享，仅供个人学习、交流与非商业使用；" +
-                    "请勿有偿转发、捆绑销售或用于任何商业用途。\n\n" +
-                    "应用内的色彩风格、处理算法与神经网络模型均整理自社区公开资料，" +
-                    "开发者仅作整合与调用，并非其作者，亦不持有相关权利，权利归原作者所有；" +
-                    "对其效果不作任何承诺。请勿将处理结果用于冒充特定机型的原始直出照片。\n\n" +
-                    "本应用仅供学习研究，如内容涉及您的权益，请联系我移除。" +
-                    "请仅处理您拥有合法权益的图片；AI 增强可能生成原图中不存在的细节，" +
-                    "重要用途请自行甄别，使用本应用产生的结果由您自行承担。"
-            )
-            .setCancelable(false)
-            .setPositiveButton("我已知晓", null)
-            .show()
+    private fun maybeShowOnboarding() {
+        if (SettingsStore.isDisclaimerShown(this) || SettingsStore.isOnboardingShown(this)) return
+        OnboardingOverlay.show(this) {
+            SettingsStore.markDisclaimerShown(this)
+            SettingsStore.markOnboardingShown(this)
+        }
     }
 
     /**
@@ -3351,7 +4365,8 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             .setTitle("RAW 可能比相册偏暗")
             .setMessage(
                 "相册预览通常经过多帧合成，RAW 直出在白天大光比场景会暗一些。\n\n" +
-                    "默认已选「提亮」；如仍偏暗，可在 设置 → RAW 解码亮度 选「强力提亮」，追求质感偏暗可选「标准」。"
+                    "默认已选「提亮」；想让它按每张自动，可在 设置 → RAW 解码亮度 选「智能」。\n\n" +
+                    "如仍偏暗，可选「强力提亮」；追求质感偏暗可选「标准」。"
             )
             .setPositiveButton("去设置", null)
             .setNegativeButton("知道了", null)
@@ -3372,12 +4387,126 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     }
 
     private fun queryDisplayName(uri: Uri): String? {
-        return try {
+        val q = try {
             contentResolver.query(uri, null, null, null, null)?.use { c ->
                 val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
             }
         } catch (e: Exception) {
+            null
+        }
+        // file:// URI 不支持 OpenableColumns 查询：回退取路径末段（RAW 导入扩展名校验依赖文件名）
+        return q ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    // ---- RAW 伴生 JPG（小米专业模式 DNG 缺 GPS 的补救） ----
+
+    /** picker/media URI 能读到的几列；读不到就是 null（部分 provider 只给 display name）。 */
+    private data class PickerMeta(val name: String, val relPath: String?, val taken: Long) {
+        val stem: String get() = name.substringBeforeLast('.', name)
+    }
+
+    private fun queryPickerMeta(uri: Uri): PickerMeta? {
+        var found: String? = null
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) found = it.getString(0)
+            }
+        }
+        val name = found?.takeIf { it.isNotBlank() } ?: return null
+        var rel: String? = null
+        var taken = 0L
+        runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.Images.Media.DATE_TAKEN),
+                null, null, null
+            )?.use {
+                if (it.moveToFirst()) {
+                    rel = it.getString(0)
+                    taken = it.getLong(1)
+                }
+            }
+        }
+        return PickerMeta(name, rel, taken)
+    }
+
+    /**
+     * 查找 RAW 的伴生 JPG 并只读它的 EXIF 头部。
+     *
+     * 小米专业模式的 DNG 缺 GPS/镜头/焦距，同目录同名 JPG 带完整 EXIF。先按「同目录 + 同 stem」
+     * 精确匹配；拿不到目录（Photo Picker 可能不给 RELATIVE_PATH / 部分授权）时用
+     * DATE_TAKEN ±3s 兜底 —— 连拍误配时位置也基本一致，可接受。
+     * 只读前 2MiB（APP1 在文件头），不为几 KB 元数据把整张 JPG 读进内存。
+     */
+    private fun readCompanionExifHeader(rawUri: Uri): ByteArray? {
+        return try {
+            val meta = queryPickerMeta(rawUri) ?: run {
+                DiagLog.w("Exif", "伴生 JPG：读不到源文件名，跳过")
+                return null
+            }
+            val jpg = findCompanionJpeg(meta) ?: run {
+                DiagLog.i("Exif", "伴生 JPG：未找到（stem=${meta.stem} taken=${meta.taken}）")
+                return null
+            }
+            val head = contentResolver.openInputStream(jpg)?.use { input ->
+                val buf = ByteArray(2 * 1024 * 1024)
+                var off = 0
+                while (off < buf.size) {
+                    val n = input.read(buf, off, buf.size - off)
+                    if (n <= 0) break
+                    off += n
+                }
+                if (off <= 0) null else buf.copyOf(off)
+            }
+            val exif = head?.let { ImageUtils.extractExifHeader(it) }
+            DiagLog.i("Exif", "伴生 JPG：命中 ${jpg.lastPathSegment} 头 ${exif?.size ?: 0}B")
+            exif
+        } catch (t: Throwable) {
+            DiagLog.w("Exif", "伴生 JPG：读取失败 ${t.message}")
+            null
+        }
+    }
+
+    private fun findCompanionJpeg(meta: PickerMeta): Uri? {
+        val stem = meta.stem
+        if (meta.relPath != null && stem.isNotEmpty()) {
+            val names = arrayOf("$stem.jpg", "$stem.jpeg", "$stem.JPG", "$stem.JPEG")
+            val sel = MediaStore.MediaColumns.RELATIVE_PATH + "=? AND " +
+                MediaStore.MediaColumns.DISPLAY_NAME + " IN (?,?,?,?) AND " +
+                MediaStore.Images.Media.MIME_TYPE + "=?"
+            queryFirstImage(
+                sel,
+                arrayOf(meta.relPath, names[0], names[1], names[2], names[3], "image/jpeg")
+            )?.let { return it }
+        }
+        if (meta.taken > 0) {
+            // 兜底：同秒附近的 JPEG（重命名 / 目录不可读 / 部分授权）
+            val sel = MediaStore.Images.Media.DATE_TAKEN + " BETWEEN ? AND ? AND " +
+                MediaStore.Images.Media.MIME_TYPE + "=?"
+            queryFirstImage(
+                sel,
+                arrayOf((meta.taken - 3000).toString(), (meta.taken + 3000).toString(), "image/jpeg")
+            )?.let { return it }
+        }
+        return null
+    }
+
+    private fun queryFirstImage(selection: String, args: Array<String>): Uri? {
+        return try {
+            contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns._ID),
+                selection, args,
+                MediaStore.Images.Media.DATE_TAKEN + " DESC"
+            )?.use { c ->
+                if (!c.moveToFirst()) return null
+                ContentUris.withAppendedId(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0)
+                )
+            }
+        } catch (t: Throwable) {
+            DiagLog.w("Exif", "伴生 JPG：查相册失败 ${t.javaClass.simpleName}")
             null
         }
     }
@@ -3431,14 +4560,37 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         thumbCache.clear()                                  // 换图后旧缩略图全部作废
         thumbCache[origThumbKey] = thumb
         imgByStyle[origThumbKey]?.setImageBitmap(thumb)
-        // 隐藏项（Style A）不生成缩略图：既不展示，白跑一次处理链没有意义
-        ColorEngine.Style.UI_VISIBLE.forEach { style ->
+        // 隐藏项（Style A）与 rawOnly 项（非 RAW 输入时的 L-经典）不生成缩略图
+        ColorEngine.Style.UI_VISIBLE.filter { styleVisible(it) }.forEach { style ->
             executor.execute {
                 try {
-                    // 缩略图不触发 CPU 降级链（导入期连发 4 个子进程压力大且无意义，用 LUT 近似即可）
-                    val out = ColorEngine.process(this, ImageUtils.toJpeg(thumb, 90), style,
-                        allowCpuFallback = false)
-                    val bmp = ImageUtils.fromJpeg(out)
+                    // DCP 风格：必须走 DNG 前段（JPEG 输入会降级成 M9D，缩略图就错了）；
+                    // 结果与点击预览/预热线程共享 DcpPreviewCache 同键渲染，一次渲染三处受益
+                    val bmp = if (style == ColorEngine.Style.GR3 ||
+                        style == ColorEngine.Style.GRBW ||
+                        style == ColorEngine.Style.L_Q3 ||
+                        style == ColorEngine.Style.L_CLASSIC) {
+                        val p = renderLClassicPreview(
+                            when (style) {
+                                ColorEngine.Style.L_Q3 -> "q3"
+                                ColorEngine.Style.L_CLASSIC -> "m9"
+                                else -> "gr3"
+                            },
+                            style == ColorEngine.Style.GRBW)
+                        if (p != null) {
+                            val small = scaleBitmap(p, 200)
+                            if (small !== p) p.recycle()
+                            small
+                        } else null
+                    } else {
+                        // PERFECT_M9 的缩略图用 M9D 蒸馏近似（快且接近成片色调）
+                        val thumbStyle = if (style == ColorEngine.Style.PERFECT_M9)
+                            ColorEngine.Style.M9D else style
+                        // 缩略图不触发 CPU 降级链（导入期连发 4 个子进程压力大且无意义，用 LUT 近似即可）
+                        val out = ColorEngine.process(this, ImageUtils.toJpeg(thumb, 90), thumbStyle,
+                            allowCpuFallback = false)
+                        ImageUtils.fromJpeg(out)
+                    }
                     // 按下标回填会因分类过滤而贴错卡：统一按 style.id 键控，重建时再从缓存取
                     mainHandler.post {
                         if (bmp != null) {
@@ -3453,6 +4605,85 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         }
         // 自定义色彩只是查表，跟着一起出图（同一张 200px 缩略图，几十毫秒）
         CustomStyleStore.all().forEach { def -> ensureCustomThumb(def.id, thumb) }
+    }
+
+    /** 完美 M9 的 RAW 轻量预览：中性预览 → M9D 蒸馏微网（快且接近成片色调）。 */
+    private fun renderPerfectPreview(): Bitmap? {
+        val uri = sourceUri
+        if (!sourceIsRaw || uri == null) return null
+        val neutral = loadRawPreview(uri) ?: return null
+        val bmp = try {
+            val m9d = ColorEngine.process(this, ImageUtils.toJpeg(neutral, 92), ColorEngine.Style.M9D)
+            ImageUtils.fromJpeg(m9d)
+        } catch (t: Throwable) {
+            DiagLog.w("Engine", "完美 M9 预览失败，退化中性预览", t)
+            null
+        }
+        return bmp ?: neutral
+    }
+
+    /**
+     * 完美 M9 真直出链预览（2026-12-01 起=默认预览，M9D 微网退为兜底）：
+     * 工作字节 → 1600px → StyleTrans(38/60/92) → 暖调——与极致一瞬「鲜艳」档
+     * `ensureBaseLocked` 的 DIRECT 分支逐参同源，观感一致。
+     * 输入用工作字节（导入时已解码好的 RAW JPEG），免二次 RAW 解码（全分辨率
+     * nativeDecodeWithThr ~10s 是极致 DIRECT base 16s 的大头，预览不需要那个尺寸）。
+     * 走 DcpPreviewCache：键含 uri+解码档位，预热线程与点击共享一次渲染。
+     */
+    private fun renderPerfectDirectPreview(work: ByteArray): Bitmap? {
+        val uri = sourceUri ?: return null
+        // 仅 RAW：JPEG 输入保持原路径（回退 LM9），否则预览/导出口径错位
+        if (!sourceIsRaw) return null
+        val cacheKey = "pdirect|$uri|${SettingsStore.rawThr(this)}"
+        return DcpPreviewCache.getOrRender(cacheKey) {
+            val t0 = System.currentTimeMillis()
+            val bmp = ImageUtils.fromJpeg(work) ?: return@getOrRender null
+            val scaled = if (maxOf(bmp.width, bmp.height) > 1600) {
+                val s = 1600f / maxOf(bmp.width, bmp.height)
+                val sc = Bitmap.createScaledBitmap(
+                    bmp, (bmp.width * s).toInt().coerceAtLeast(1),
+                    (bmp.height * s).toInt().coerceAtLeast(1), true)
+                if (sc !== bmp) bmp.recycle()
+                sc
+            } else bmp
+            val styled = M9Perfect.styledFixed(this, scaled, 38, 60, 92, null)
+                ?: return@getOrRender null
+            if (styled !== scaled) scaled.recycle()
+            val warmed = LegendaryPostProcessor.applyWarmLutBitmapBin(
+                this, styled, "lm_filter_param_m9_snapshot.bin", 0.6f, -0.95f, 0.3f)
+                ?: styled
+            if (warmed !== styled) styled.recycle()
+            DiagLog.i("Engine",
+                "完美 M9 直出链预览完成 ${warmed.width}x${warmed.height} " +
+                    "耗时 ${System.currentTimeMillis() - t0}ms")
+            warmed
+        }
+    }
+
+    /** L-经典 / GR III 的轻量预览：与成片同一条链（b2y target），半分辨率 + 不套 LeicaFilter。 */
+    private fun renderLClassicPreview(target: String = "m9", bw: Boolean = false): Bitmap? {
+        val uri = sourceUri
+        if (!sourceIsRaw || uri == null) return null
+        // 成品缓存：键含 uri/target/bw/解码档位；同键的预热渲染、缩略图、点击共享一次渲染
+        val cacheKey = "${uri}|$target|$bw|${SettingsStore.rawThr(this)}"
+        return DcpPreviewCache.getOrRender(cacheKey) {
+            val dng = runCatching {
+                contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull() ?: return@getOrRender null
+            val bmp = M9Preview.renderArgb(this, dng, maxDim = 1600,
+                target = target, half = true, applyFilter = false,
+                cacheKey = uri.toString(), fastPreview = true) ?: return@getOrRender null
+            // 预览与成片同观感：套曝光/白平衡校准（与 processLClassic 一致）
+            val styled = when {
+                bw -> ColorEngine.applyGrBwTone(bmp)
+                target == "q3" -> ColorEngine.applyQ3Tone(bmp)
+                else -> bmp
+            }
+            val leveled = ColorEngine.alignExposure(this, styled, dng, uri.toString(), bw)
+            // GR3：风格 LUT 校准后施加（青绿签名不被白平衡校准吃掉，与成片同序）；
+            // GRBW 的 target 同为 "gr3"，必须排除（灰度图套彩色 LUT = 重新上色）
+            if (target == "gr3" && !bw) ColorEngine.applyGrStyle(this, leveled) else leveled
+        }
     }
 
     /**
@@ -3542,13 +4773,58 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             return
         }
         val work = originalBytes ?: return
-        txtStyleHint.text = "${style.label} · ${style.desc}"
+        // desc 可为空（如「完美 M9」只要标签）：空串时不要留「 · 」尾巴
+        txtStyleHint.text = if (style.desc.isBlank()) style.label
+            else "${style.label} · ${style.desc}"
         progress.visible()
         executor.execute {
             try {
+                // 完美 M9：真直出链预览（StyleTrans，缓存+预热共享）→ 失败回退 M9D 微网近似
+                if (style == ColorEngine.Style.PERFECT_M9) {
+                    val preview = renderPerfectDirectPreview(work) ?: renderPerfectPreview()
+                    if (preview != null) {
+                        mainHandler.post {
+                            if (gen == processingGeneration) {
+                                progress.gone()
+                                resultBitmap?.recycle()
+                                resultBitmap = preview
+                                imgPreview.setImageBitmap(preview)
+                            } else {
+                                preview.recycle()
+                            }
+                        }
+                        return@execute
+                    }
+                }
+                // L-经典 / GR III：与成片同一条链（b2y target），只是半分辨率 + 不套 LeicaFilter
+                if (style == ColorEngine.Style.L_CLASSIC || style == ColorEngine.Style.GR3 ||
+                    style == ColorEngine.Style.GRBW || style == ColorEngine.Style.L_Q3) {
+                    val target = when (style) {
+                        ColorEngine.Style.L_CLASSIC -> "m9"
+                        ColorEngine.Style.L_Q3 -> "q3"
+                        else -> "gr3"
+                    }
+                    val preview = renderLClassicPreview(target,
+                        style == ColorEngine.Style.GRBW)
+                    if (preview != null) {
+                        mainHandler.post {
+                            if (gen == processingGeneration) {
+                                progress.gone()
+                                resultBitmap?.recycle()
+                                resultBitmap = preview
+                                imgPreview.setImageBitmap(preview)
+                            } else {
+                                preview.recycle()
+                            }
+                        }
+                        return@execute
+                    }
+                }
                 val t0 = System.currentTimeMillis()
                 DiagLog.i("Engine", "${style.label} 处理开始 ${work.size}B")
-                val out = ColorEngine.process(this, work, style, onFallback = { st ->
+                val effective = if (style == ColorEngine.Style.PERFECT_M9)
+                    ColorEngine.Style.LM9 else style
+                val out = ColorEngine.process(this, work, effective, onFallback = { st ->
                     DiagLog.w("Engine", "${st.label} 触发降级")
                     mainHandler.post {
                         if (ColorEngine.Style.isCcd(st)) {
@@ -3933,7 +5209,7 @@ class MainActivity : AppCompatActivity(), AiUiHost {
 
         val tvProgress = TextView(this).apply {
             text = "正在分析参考图…"
-            setTextColor(Color.parseColor("#8A8A8E"))
+            setTextColor(LmTheme.textSecondary(this@MainActivity))
             textSize = 13f
             setPadding(0, dp(12), 0, 0)
         }
@@ -4533,23 +5809,7 @@ class MainActivity : AppCompatActivity(), AiUiHost {
 
     /** 面板 chrome：重置/收起接线 + 三分段页签（影调|色彩|质感，运行时按滑杆 id 归组）。 */
     private fun setupAdjPanelChrome() {
-        if (!this::adjPanel.isInitialized) return
         findViewById<TextView>(R.id.btnAdjReset)?.setOnClickListener { resetAllAdjustments() }
-        findViewById<ImageView>(R.id.btnAdjClose)?.setOnClickListener { toggleAdjPanel() }
-        // 点击面板外收起：透明遮罩盖住预览区（z 序在面板之下），随面板显隐
-        val scrim = View(this).apply {
-            layoutParams = android.widget.FrameLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            isClickable = true
-            setOnClickListener { if (adjPanel.visibility == View.VISIBLE) toggleAdjPanel() }
-            visibility = View.GONE
-        }
-        adjScrim = scrim
-        (adjPanel.parent as? ViewGroup)?.addView(
-            scrim, (adjPanel.parent as ViewGroup).indexOfChild(adjPanel)
-        )
         // 滑杆 id → 维度索引：用户手调时打接管标记（AI 默认跳过被接管的维度）
         dimIndexById = mapOf(
             R.id.sbBright to 0, R.id.sbLum to 1, R.id.sbHigh to 2, R.id.sbShadow to 3,
@@ -4558,8 +5818,25 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             R.id.sbGrain to 11, R.id.sbVignette to 12, R.id.sbLutStr to 13
         )
 
+        // 14 档参数元数据：手机大滑杆的 get/set 与平板 14 个 SeekBar 完全同源
+        adjParams.clear()
+        adjParams += AdjustParam(0, "亮度", -10, 10, 0, { brightLevel }, { applyBrightChange(it) })
+        adjParams += AdjustParam(1, "曝光", -10, 10, 0, { exposureLevel }, { applyExposureChange(it) })
+        adjParams += AdjustParam(2, "高光", -10, 10, 0, { highlightLevel }, { applyHighChange(it) })
+        adjParams += AdjustParam(3, "阴影", -10, 10, 0, { shadowLevel }, { applyShadowChange(it) })
+        adjParams += AdjustParam(4, "黑色阶", -10, 10, 0, { blackLevel }, { applyBlackChange(it) })
+        adjParams += AdjustParam(5, "饱和度", -10, 10, 0, { satLevel }, { applySatChange(it) })
+        adjParams += AdjustParam(6, "对比度", -10, 10, 0, { contrastLevel }, { applyContrastChange(it) })
+        adjParams += AdjustParam(7, "柔光", -10, 10, 0, { glowLevel }, { applyGlowChange(it) })
+        adjParams += AdjustParam(8, "色温", -10, 10, 0, { wbTemp }, { wbTemp = it; applyExtraChange() })
+        adjParams += AdjustParam(9, "色调", -10, 10, 0, { wbTint }, { wbTint = it; applyExtraChange() })
+        adjParams += AdjustParam(10, "黑白", 0, 100, 0, { monoLevel }, { monoLevel = it; applyExtraChange() })
+        adjParams += AdjustParam(11, "颗粒", 0, 100, 0, { grainLevel }, { grainLevel = it; applyExtraChange() })
+        adjParams += AdjustParam(12, "暗角", 0, 100, 0, { vignetteLevel }, { vignetteLevel = it; applyExtraChange() })
+        adjParams += AdjustParam(13, "风格强度", 0, 100, 100, { lutStrength }, { lutStrength = it; applyExtraChange() })
+
+        // 行归组：平板 14 条滑杆按 SeekBar id 归入三组（找不到滑杆 id 的行忽略）
         val pages = findViewById<ViewGroup>(R.id.adjPages) ?: return
-        // 行归组：找不到滑杆 id 的行（如撤销条）忽略
         fun seekId(v: View): Int {
             if (v is ViewGroup) {
                 for (i in 0 until v.childCount) {
@@ -4581,80 +5858,159 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             }
         }
 
-        // 页签条：插在标题行与内容区之间
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(10), dp(2), dp(10), dp(8))
-        }
-        val defs = listOf("影调" to 0, "色彩" to 1, "质感" to 2)
-        val tabs = ArrayList<TextView>()
-        defs.forEach { (label, idx) ->
-            val tv = TextView(this).apply {
-                text = label
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setPadding(0, dp(7), 0, dp(7))
-                layoutParams = LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-                ).apply { rightMargin = dp(6) }
-                setOnClickListener { selectAdjPage(idx) }
+        // 页签：XML 静态 3 个（手机 + 平板各一套），点击切页
+        adjTabViews.clear()
+        adjTabViews += findViewById<TextView>(R.id.adjTabTone)
+        adjTabViews += findViewById<TextView>(R.id.adjTabColor)
+        adjTabViews += findViewById<TextView>(R.id.adjTabTexture)
+        railAdjTabViews.clear()
+        railAdjTabViews += findViewById<TextView>(R.id.railTabTone)
+        railAdjTabViews += findViewById<TextView>(R.id.railTabColor)
+        railAdjTabViews += findViewById<TextView>(R.id.railTabTexture)
+        adjTabViews.forEachIndexed { i, tv -> tv.setOnClickListener { selectAdjPage(i) } }
+        railAdjTabViews.forEachIndexed { i, tv -> tv.setOnClickListener { selectAdjPage(i) } }
+
+        // 手机大滑杆：拖动语义与平板滑杆一致
+        setupMainSlider()
+
+        // 对比钮：按住回原图，松手还原（复用预览区自身的对比回调）
+        btnCompare.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { imgPreview.onCompareEnter?.invoke(); true }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { imgPreview.onCompareExit?.invoke(); true }
+                else -> false
             }
-            bar.addView(tv)
-            tabs.add(tv)
         }
-        adjPanel.addView(bar, 1)
-        adjTabViews = tabs
+
         selectAdjPage(adjPageIdx)
     }
 
-    /** 切页：行显隐 + 页签选中态（胶囊底 + 加粗白字），记住上次停留页。 */
+    /** 切页：两套页签选中态 + 平板三组滑杆行显隐 + 手机参数卡重建/大滑杆重绑定 */
     private fun selectAdjPage(idx: Int) {
         adjPageIdx = idx
         if (adjTabViews.isEmpty()) return
-        adjTabViews.forEachIndexed { i, tv ->
-            val sel = i == idx
-            tv.setTextColor(Color.parseColor(if (sel) "#F2F2F2" else "#8E8E93"))
-            tv.typeface = Typeface.create(Typeface.DEFAULT, if (sel) Typeface.BOLD else Typeface.NORMAL)
-            tv.background =
-                if (sel) androidx.core.content.ContextCompat.getDrawable(this, R.drawable.adj_tab_selected)
-                else null
+        fun applyTabs(tabs: List<TextView>) {
+            tabs.forEachIndexed { i, tv ->
+                val sel = i == idx
+                tv.setTextColor(if (sel) Color.WHITE else LmTheme.textSecondary(this))
+                tv.typeface = Typeface.create(Typeface.DEFAULT, if (sel) Typeface.BOLD else Typeface.NORMAL)
+                // 选中态 = 实底（主题色）+ 白字；未选中 = 玻璃底 + 1dp 描边（对齐分类 chips）
+                tv.background = if (sel) LmTheme.selectedSolid(this, 14f) else GlassDrawable.glass(this, 14f)
+            }
         }
+        applyTabs(adjTabViews)
+        applyTabs(railAdjTabViews)
+        // 平板：三组滑杆行显隐
         listOf(adjRowsTone, adjRowsColor, adjRowsTexture).forEachIndexed { gi, rows ->
             rows.forEach { it.visibility = if (gi == idx) View.VISIBLE else View.GONE }
         }
-        // 切页后内容高度变了：重新钳制滚动区，避免底部留白
-        findViewById<android.widget.ScrollView>(R.id.adjScroll)?.post { clampAdjScroll() }
+        // 手机：重建参数卡，大滑杆绑定当前页签组第一个参数
+        buildAdjustParamCards()
+        val first = paramsOfPage(idx).firstOrNull()
+        if (first != null) selectAdjParam(first.idx)
     }
 
-    /** 滚动区高度 = min(内容高, 档位上限屏高比)：内容不满时面板贴合内容，不留空腔 */
-    private fun clampAdjScroll() {
-        if (adjPanel.visibility != View.VISIBLE) return
-        val sc = findViewById<android.widget.ScrollView>(R.id.adjScroll) ?: return
-        val pages = findViewById<ViewGroup>(R.id.adjPages) ?: return
-        val maxH = (resources.displayMetrics.heightPixels * FormFactor.panelMaxFraction(currentForm)).toInt()
-        val contentH = pages.height
-        val target = if (contentH in 1..maxH) contentH else maxH
-        if (sc.layoutParams.height != target) {
-            sc.layoutParams = sc.layoutParams.apply { height = target }
-            sc.requestLayout()
+    /** 手机大滑杆：onProgressChanged 复用当前绑定参数的 set（与平板滑杆同源），拖动走低清代理 */
+    private fun setupMainSlider() {
+        applySliderSkin(sbAdjustMain)
+        txtAdjustMainVal.paint.fontFeatureSettings = "tnum"
+        sbAdjustMain.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val p = currentAdjParam ?: return
+                p.set(progress + p.min)
+                txtAdjustMainVal.text = formatAdjVal(p.get(), p)
+                styleVal(txtAdjustMainVal, p.get(), p.def)
+                dimUserTouched[p.idx] = true   // 接管标记：AI 不再覆盖用户手调过的维度
+                onUserSettingsChanged()
+            }
+
+            override fun onStartTrackingTouch(s: SeekBar) {
+                sliderDragging = true
+            }
+
+            override fun onStopTrackingTouch(s: SeekBar) {
+                sliderDragging = false
+                fastPending = false
+                recomputeAdjAsync()
+            }
+        })
+    }
+
+    /** 参数卡重建：当前页签组内的参数各一张卡（图标色块 + 名称 + 当前值），点击切换大滑杆目标 */
+    private fun buildAdjustParamCards() {
+        adjustParamCards.removeAllViews()
+        adjParamCards.clear()
+        paramsOfPage(adjPageIdx).forEach { p ->
+            val tv = TextView(this).apply {
+                text = p.name
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTextColor(LmTheme.textSecondary(this@MainActivity))
+                setPadding(dp(14), dp(9), dp(14), dp(9))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(8) }
+                setOnClickListener { selectAdjParam(p.idx) }
+            }
+            adjustParamCards.addView(tv)
+            adjParamCards.add(tv)
         }
     }
 
-    /** 重置后的 5 秒撤销：显示在标题行「调节」右侧（撤销与重置物理隔离防误触），超时自动消失。 */
+    /** 点参数卡：大滑杆绑定该参数 + 卡选中态刷新 */
+    private fun selectAdjParam(idx: Int) {
+        val p = adjParams.firstOrNull { it.idx == idx } ?: return
+        currentAdjParam = p
+        bindMainSlider(p)
+        refreshParamCardStates()
+    }
+
+    /** 大滑杆绑定到指定参数：max = 值域跨度，progress = 值 − min，名称/数值同步 */
+    private fun bindMainSlider(p: AdjustParam) {
+        sbAdjustMain.max = p.max - p.min
+        sbAdjustMain.progress = p.get() - p.min
+        txtAdjustMainName.text = p.name
+        txtAdjustMainVal.text = formatAdjVal(p.get(), p)
+        styleVal(txtAdjustMainVal, p.get(), p.def)
+    }
+
+    /** 参数卡选中态：实底（主题色）+ 白字；未选中 = 玻璃底 + 1dp 描边（对齐分类 chips） */
+    private fun refreshParamCardStates() {
+        val cur = currentAdjParam?.idx
+        adjParamCards.forEach { tv ->
+            val sel = adjParams.firstOrNull { it.name == tv.text.toString() }?.idx == cur
+            tv.setTextColor(if (sel) Color.WHITE else LmTheme.textSecondary(this))
+            tv.background = if (sel) LmTheme.selectedSolid(this, 12f) else GlassDrawable.glass(this, 12f)
+        }
+    }
+
+    /** 当前页签组内的参数（影调=idx 0..6 含对比度，色彩=5,8,9,13，质感=7,10,11,12） */
+    private fun paramsOfPage(page: Int): List<AdjustParam> = when (page) {
+        0 -> adjParams.filter { it.idx in setOf(0, 1, 2, 3, 4, 6) }          // 亮度/曝光/高光/阴影/黑色阶/对比度
+        1 -> adjParams.filter { it.idx in setOf(5, 8, 9, 13) }              // 饱和度/色温/色调/风格强度
+        else -> adjParams.filter { it.idx in setOf(7, 10, 11, 12) }         // 柔光/黑白/颗粒/暗角
+    }
+
+    /** 参数值 → 显示文案（± 档带符号，百分比裸数字） */
+    private fun formatAdjVal(v: Int, p: AdjustParam): String =
+        if (p.min < 0) (if (v > 0) "+$v" else "$v") else "$v"
+
+    /** 重置后的 5 秒撤销：显示在手机调节区大滑杆行下方（撤销与重置物理隔离防误触），超时自动消失。 */
     private fun showUndoInHeader() {
         val msg = findViewById<TextView>(R.id.adjUndoMsg) ?: return
         val btn = findViewById<TextView>(R.id.adjUndoBtn) ?: return
         undoHideRunnable?.let { mainHandler.removeCallbacks(it) }
-        msg.visibility = View.VISIBLE
-        btn.visibility = View.VISIBLE
+        findViewById<LinearLayout>(R.id.adjUndoRow)?.visible()
+        msg.visible()
+        btn.visible()
         btn.setOnClickListener {
             hideUndoInHeader()
             adjUndoSnapshot?.let { restoreParams(it) }
             adjUndoSnapshot = null
         }
         undoHideRunnable = Runnable {
-            msg.visibility = View.GONE
-            btn.visibility = View.GONE
+            hideUndoInHeader()
         }
         mainHandler.postDelayed(undoHideRunnable!!, 5000)
     }
@@ -4662,24 +6018,28 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     private fun hideUndoInHeader() {
         undoHideRunnable?.let { mainHandler.removeCallbacks(it) }
         undoHideRunnable = null
-        findViewById<TextView>(R.id.adjUndoMsg)?.visibility = View.GONE
-        findViewById<TextView>(R.id.adjUndoBtn)?.visibility = View.GONE
+        findViewById<TextView>(R.id.adjUndoMsg)?.gone()
+        findViewById<TextView>(R.id.adjUndoBtn)?.gone()
+        findViewById<LinearLayout>(R.id.adjUndoRow)?.gone()
     }
 
     /** 自绘滑杆皮肤：3dp 细轨 + 白圆点拇指（替代系统粗轨，观感与预览胶囊一致） */
     private fun applySliderSkin(sb: SeekBar) {
-        androidx.core.content.ContextCompat.getDrawable(this, R.drawable.adj_track)?.let {
+        // 小米式：4dp 全圆角轨道；填充=主题色，未填充=半透明灰（深浅自适应）
+        androidx.core.content.ContextCompat.getDrawable(this, R.drawable.adj_track_mi)?.let {
             sb.progressDrawable = it
         }
-        androidx.core.content.ContextCompat.getDrawable(this, R.drawable.adj_thumb)?.let {
-            sb.thumb = it
-        }
+        sb.progressTintList = android.content.res.ColorStateList.valueOf(LmTheme.primaryOn(this))
+        sb.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(LmTheme.sliderTrack(this))
+        sb.thumb = androidx.core.content.ContextCompat.getDrawable(this, R.drawable.adj_thumb_mi)
         sb.splitTrack = false
     }
 
-    /** 数值列状态色：偏离默认值时点亮成白，默认值时退灰——一眼看出哪些动过 */
+    /** 数值列状态色：偏离默认值时点亮（主题主文字色），默认值时退灰——一眼看出哪些动过 */
     private fun styleVal(tv: TextView, v: Int, def: Int) {
-        tv.setTextColor(Color.parseColor(if (v != def) "#F2F2F2" else "#8E8E93"))
+        tv.setTextColor(
+            if (v != def) LmTheme.textPrimary(this) else LmTheme.textSecondary(this)
+        )
     }
 
     private fun setupSlider(sb: SeekBar, valueText: TextView, get: () -> Int, set: (Int) -> Unit) {
@@ -5087,34 +6447,42 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             findViewById<TextView>(R.id.btnAdjReset)?.visibility =
                 if (hasAdjustments()) View.VISIBLE else View.GONE
         }
+        // 手机大滑杆跟随当前参数值同步（双击复位 / AI 应用 / 平板滑杆拖动都会改状态）
+        currentAdjParam?.let { bindMainSlider(it) }
     }
 
-    /** 调节面板开合：三档统一浮层行为（遮罩 + 220ms 上滑淡入），高度上限按档位系数 */
-    private fun toggleAdjPanel() {
-        val showing = adjPanel.visibility != View.VISIBLE
-        adjOpenState[currentForm] = showing
-        adjPanel.visibility = if (showing) View.VISIBLE else View.GONE
-        adjScrim?.visibility = if (showing) View.VISIBLE else View.GONE
-        if (!showing) hideUndoInHeader()
-        val sc = findViewById<android.widget.ScrollView>(R.id.adjScroll)
-        if (sc != null) {
-            sc.layoutParams = sc.layoutParams.apply {
-                height = if (showing) (resources.displayMetrics.heightPixels * FormFactor.panelMaxFraction(currentForm)).toInt() else ViewGroup.LayoutParams.WRAP_CONTENT
-            }
-            if (showing) {
-                sc.scrollTo(0, 0)
-                // 内容不足上限时收缩到内容高度，消除面板底部大片留白
-                sc.post { clampAdjScroll() }
-            }
+    /** 底栏「调节」点击：切换调节模式（就地换装）。 */
+    private fun toggleAdjMode() {
+        setAdjMode(!adjModeActive)
+    }
+
+    /** 设置调节模式：按档位同步显隐，底栏键文字「调节↔色彩」。 */
+    private fun setAdjMode(active: Boolean) {
+        adjModeActive = active
+        syncAdjModeVisibility()
+        if (!active) hideUndoInHeader()
+    }
+
+    /** 按当前档位 + 调节模式，同步两套调节容器与滤镜容器的显隐（就地换装随档位搬家）。 */
+    private fun syncAdjModeVisibility() {
+        val land = currentForm == Form.TABLET_LAND
+        val filterVisible = !adjModeActive
+        val adjVisible = adjModeActive
+        if (land) {
+            // 侧栏：分类 chips + 滤镜网格 ↔ 调节区
+            (railChipsContainer.parent as? View)?.visibility = if (filterVisible) View.VISIBLE else View.GONE
+            findViewById<View>(R.id.tabletFilterFade)?.visibility = if (filterVisible) View.VISIBLE else View.GONE
+            railAdjustChrome.visibility = if (adjVisible) View.VISIBLE else View.GONE
+            adjustChrome.visibility = View.GONE
+        } else {
+            // 底部 chrome：分类 chips + 滤镜条 ↔ 手机调节区
+            categoryScroll.visibility = if (filterVisible) View.VISIBLE else View.GONE
+            filterScroll.visibility = if (filterVisible) View.VISIBLE else View.GONE
+            adjustChrome.visibility = if (adjVisible) View.VISIBLE else View.GONE
+            railAdjustChrome.visibility = View.GONE
         }
-        if (showing) {
-            adjPanel.translationY = 48f
-            adjPanel.alpha = 0f
-            adjPanel.animate().translationY(0f).alpha(1f)
-                .setDuration(220L)
-                .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
-                .start()
-        }
+        // 底栏键文字：调节模式显示「色彩」，否则恢复「调节 · N」
+        if (adjModeActive) btnAdjust.text = "色彩" else updateAdjustEntryText()
     }
 
     /** 入口胶囊文字：无调整时「调节」，有调整时附带生效项数（14 维口径，强度 100 算默认） */
@@ -5149,17 +6517,19 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                 updateLumBarUi()
             }
             is SuperResTask.State.Running -> {
-                srBusy = true
+                // 任务名以 State 为准：页面重建后 Activity 字段会归零，回放时不能显示错档位/误锁 UI
+                // 完美 M9 在后台跑：不锁 srBusy，允许用户继续导入/切风格/调参
+                srBusy = !st.perfect
                 btnSuperRes.isEnabled = false
                 btnSuperResFast.isEnabled = false
                 btnPerfect.isEnabled = false
                 btnHdr.isEnabled = false
-                if (srStartedPerfect) {
+                if (st.perfect) {
                     btnPerfect.text = "完美处理中 ${st.progress}%"
                     DiagLog.i("Perfect", "完美档启动 ${st.progress}%")
                 } else {
-                    DiagLog.i("SuperRes", "${if (srStartedFast) "快速" else "光学"}超分启动 ${st.progress}%")
-                    if (srStartedFast) btnSuperResFast.text = "快速超分中 ${st.progress}%"
+                    DiagLog.i("SuperRes", "${if (st.fast) "快速" else "光学"}超分启动 ${st.progress}%")
+                    if (st.fast) btnSuperResFast.text = "快速超分中 ${st.progress}%"
                     else btnSuperRes.text = "光学超分中 ${st.progress}%"
                 }
                 updateLumBarUi()
@@ -5168,28 +6538,48 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                 srBusy = false
                 resetQualityButtons()
                 updateLumBarUi()
-                if (srStartedPerfect) {
-                    // 完美成片：不改工作字节（保证「再按一下可关闭」）、不自动导出
-                    DiagLog.i("Perfect", "完成 ${st.width}x${st.height} 输出 ${st.jpeg.size}B（未自动导出）")
-                    perfectBytes = st.jpeg
-                    perfectStyle = srStartedStyle
-                    perfectApplied = true
-                    // 完美成片走 perfectBytes 导出：全像素直通源与之无关，作废防错配
-                    clearFullRes()
-                    setPerfectButton(true)
-                    resultBitmap?.recycle()
-                    resultBitmap = decodePreview(st.jpeg, previewMaxDim())
-                    liftedOriginal?.recycle(); liftedOriginal = null
-                    liftedResult?.recycle(); liftedResult = null
-                    resultBitmap?.let { imgPreview.setImageBitmap(it) }
-                    val ps = srStartedStyle
-                    txtStyleHint.text = if (ps != null) "${ps.label} · 完美成片" else "完美成片"
-                    generateThumbnails()
-                    val sec = st.elapsedMs / 1000
-                    val dur = if (sec >= 60) "${sec / 60}分${sec % 60}秒" else "${sec}秒"
-                    toast("完美成片已生成 · 用时 $dur · 请手动导出")
+                val sec = st.elapsedMs / 1000
+                val dur = if (sec >= 60) "${sec / 60}分${sec % 60}秒" else "${sec}秒"
+                // 任务身份以 State 为准（st.perfect）：页面重建后 Activity 字段（srStartedPerfect/
+                // srStartedBytes）会归零，旧逻辑会用 null === null 命中超分分支，把完美成片当成
+                // 超分成片塞进空界面并 selectCard(0)（表现为「处理后图片跳回原图」+ 空态提示残留）
+                if (st.perfect) {
+                    DiagLog.i("Perfect", "完成 ${st.width}x${st.height} 输出 ${st.jpeg.size}B 保存=${st.savedName}")
+                    val cur = originalBytes
+                    // 同图判定：引用相同，或内容指纹相同（页面重建/批量切回后引用可能不同）
+                    val sameImage = cur != null && currentStyle == ColorEngine.Style.PERFECT_M9 &&
+                        (cur === srStartedBytes ||
+                            (cur.size == st.inputSize && cur.contentHashCode() == st.inputHash))
+                    // 无图且未保存成功：成片只存在于内存，接管为完美态，避免成果随 consume 丢失
+                    val rescue = cur == null && st.savedName == null
+                    if (sameImage || rescue) {
+                        if (cur == null) originalBytes = st.jpeg
+                        perfectBytes = st.jpeg
+                        perfectStyle = st.style ?: srStartedStyle
+                        perfectApplied = true
+                        clearFullRes()
+                        setPerfectButton(true)
+                        resultBitmap?.recycle()
+                        resultBitmap = decodePreview(st.jpeg, previewMaxDim())
+                        liftedOriginal?.recycle(); liftedOriginal = null
+                        liftedResult?.recycle(); liftedResult = null
+                        resultBitmap?.let { imgPreview.setImageBitmap(it) }
+                        // 接管必须同时隐藏空态：Done 回放可能发生在「空态仍可见」的新页面上
+                        txtEmpty.gone()
+                        txtExtremeHint.gone()
+                        txtAiHint.gone()
+                        txtStyleHint.visible()
+                        val ps = perfectStyle
+                        txtStyleHint.text = if (ps != null) "${ps.label} · 成片" else "成片"
+                        ps?.let { selectCardByStyle(it) }
+                        generateThumbnails()
+                    }
+                    val saved = st.savedName?.let { "已保存：$it" } ?: "保存失败（请手动导出）"
+                    val doneLabel = perfectStyle?.label ?: "完美成片"
+                    toast("$doneLabel 完成 · 用时 $dur · $saved")
                     srStartedPerfect = false
-                } else if (originalBytes === srStartedBytes) {
+                } else if (originalBytes != null && srStartedBytes != null &&
+                    originalBytes === srStartedBytes) {
                     // 用户未换图：预览/工作字节升级为高清版
                     originalBytes = st.jpeg
                     // 批量：成片落一份 cache 作为「冷加载真相源」——切走再切回时若重读 uri，
@@ -5239,8 +6629,6 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                     // 档位≠0 时基于新高清基图重算曝光显示版（自动导出已带档位烘焙）
                     recomputeAdjAsync()
                     DiagLog.i("SuperRes", "完成 ${st.width}x${st.height} 输出 ${st.jpeg.size}B 已自动导出")
-                    val sec = st.elapsedMs / 1000
-                    val dur = if (sec >= 60) "${sec / 60}分${sec % 60}秒" else "${sec}秒"
                     toast("已放大至 ${st.width}×${st.height} · 用时 $dur · 已自动导出图库")
                 } else {
                     toast("超分完成，已保存至图库")
@@ -5253,7 +6641,7 @@ class MainActivity : AppCompatActivity(), AiUiHost {
                 resetQualityButtons()
                 setPerfectButton(perfectApplied)
                 updateLumBarUi()
-                toast(if (srStartedPerfect) "完美处理失败，请重试（详情见日志）"
+                toast(if (st.perfect) "完美处理失败，请重试（详情见日志）"
                 else "超分失败，请重试（详情见日志）")
                 srStartedPerfect = false
                 SuperResTask.consume()
@@ -5285,11 +6673,12 @@ class MainActivity : AppCompatActivity(), AiUiHost {
 
     // ---- 完美档（OffLineM9 后段全量；开关语义；不自动导出）----
 
-    /** 完美按钮仅在 M9 / M9+ / M10-R 三档出现（其余含原图一律隐藏）。 */
+    /**
+     * 完美按钮已退役（D6）：M9 / M9+ / M10-R 不再提供“完美”入口。
+     * PERFECT_M9 是独立风格，导出时自动走后台完整链，不再需要画质行按钮。
+     */
     private fun updatePerfectVisibility(style: ColorEngine.Style?) {
-        val show = style == ColorEngine.Style.M9 || style == ColorEngine.Style.M9P ||
-                style == ColorEngine.Style.M10R
-        if (show) btnPerfect.visible() else btnPerfect.gone()
+        btnPerfect.gone()
     }
 
     /** 画质钮与 HDR 开关复位（启用 + 常态文案）。 */
@@ -5302,15 +6691,14 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         btnHdr.isEnabled = true
     }
 
-    /** 完美按钮外观：已应用 = 亮底黑字 + ✓；未应用 = 常态玻璃底白字。 */
+    /** 完美按钮外观（用户定稿：开启态=实红底白字 ✓；未开启态=实底主题字色）。 */
     private fun setPerfectButton(applied: Boolean) {
         if (applied) {
-            btnPerfect.setBackgroundResource(R.drawable.bg_pill_active)
-            btnPerfect.setTextColor(Color.BLACK)
+            btnPerfect.background = GlassDrawable.solid(this, LmTheme.primaryOn(this), 16f)
+            btnPerfect.setTextColor(Color.WHITE)
             btnPerfect.text = "完美 ✓"
         } else {
-            btnPerfect.setBackgroundResource(R.drawable.bg_pill)
-            btnPerfect.setTextColor(Color.WHITE)
+            styleQualityPill(btnPerfect)
             btnPerfect.text = "完美"
         }
     }
@@ -5320,7 +6708,7 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     /**
      * V2：取 RAW 线性亮度基准（必要时触发一次额外解码）。
      *
-     * 提亮/强力档（level 1/2）在导入与 16bit 重放时已顺手抽过，直接复用；
+     * 提亮/强力/智能档（level 1/2/4）在导入与 16bit 重放时已顺手抽过，直接复用；
      * 标准档（level 0）走老 `nativeDecodeWithThr` 路径、完全没有线性数据，
      * 这里重读源 DNG 解一次，**仅用于算增益，不改主图**（约 0.8~1.2s / 12.5MP）。
      *
@@ -5403,15 +6791,14 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         if (hasSourceHdr) btnHdr.gone() else btnHdr.visible()
     }
 
-    /** HDR 按钮外观：已开启 = 亮底黑字 + ✓；未开启 = 常态玻璃底白字。 */
+    /** HDR 按钮外观（用户定稿：开启态=实红底白字 ✓；未开启态=实底主题字色）。 */
     private fun setHdrButton(applied: Boolean) {
         if (applied) {
-            btnHdr.setBackgroundResource(R.drawable.bg_pill_active)
-            btnHdr.setTextColor(Color.BLACK)
+            btnHdr.background = GlassDrawable.solid(this, LmTheme.primaryOn(this), 16f)
+            btnHdr.setTextColor(Color.WHITE)
             btnHdr.text = "HDR ✓"
         } else {
-            btnHdr.setBackgroundResource(R.drawable.bg_pill)
-            btnHdr.setTextColor(Color.WHITE)
+            styleQualityPill(btnHdr)
             btnHdr.text = "HDR"
         }
     }
@@ -5484,6 +6871,7 @@ class MainActivity : AppCompatActivity(), AiUiHost {
 
     private fun onPerfectClicked() {
         if (exporting) { toast("全像素导出进行中，请稍候"); return }
+        if (extremeRunning()) { toast("极致一瞬显影中，请稍后再试完美处理"); return }
         if (srBusy) { toast("处理中，请稍候"); return }
         if (perfectApplied) { clearPerfectState(); return }   // 再按一下 = 关闭
         if (originalBytes == null) { toast("请先导入图片"); return }
@@ -5502,9 +6890,9 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             .show()
     }
 
-    /** 完美确认文案：首行红色耗时 + 「不自动导出」提示 */
+    /** 完美确认文案：首行红色耗时 + 「自动保存」提示 */
     private fun buildPerfectMessage(): CharSequence {
-        val red = "生成约 3 分钟（视机型而定），处理过程会伴随发热；完成后不自动导出，需手动保存\n"
+        val red = "生成约 3 分钟（视机型而定），处理过程会伴随发热；完成后自动保存到相册\n"
         val rest = "使用 OffLineM9 离线管线（StyleTrans + ColorFix）重建画面，色彩已包含在成片内，不会二次套色。\n" +
             "处理长边上限 4096，超过该尺寸的原图会先等比缩至该长边。\n" +
             "转为后台处理，可回到桌面，通知栏显示进度。\n" +
@@ -5528,7 +6916,7 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         SuperResTask.pendingPerfectDngUri = if (sourceIsRaw) sourceUri else null
         SuperResTask.pendingFast = false
         SuperResTask.pendingHdr = null                   // HDR 增益图在导出时回嵌
-        SuperResTask.pendingHdrBoost = false             // 完美档不自动导出，HDR 由 exportPerfect 处理
+        SuperResTask.pendingHdrBoost = false             // 完美档自动保存不含 HDR；HDR 由手动 exportPerfect 处理
         SuperResTask.pendingBrightLevel = brightLevel
         SuperResTask.pendingExposure = exposureLevel
         SuperResTask.pendingHighlightLevel = highlightLevel
@@ -5562,6 +6950,7 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         val src = (if (perfectApplied) perfectBytes else originalBytes)
             ?: run { toast("请先导入图片"); return }
         if (exporting) { toast("全像素导出进行中，请稍候"); return }
+        if (extremeRunning()) { toast("极致一瞬显影中，请稍后再试超分"); return }
         if (srBusy) return
         // 按工作字节真实尺寸估算：超分输入 = 工作字节（宽/高已受 4096/3072 逐轴封顶），输出 ×2
         val w = (if (workWidth > 0) workWidth else originalBitmap?.width ?: 0) * 2
@@ -5908,8 +7297,26 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     private fun export() {
         // 每条出口都必须恰好回调一次 notifyExportDone，否则批量导出会卡在这张上（看门狗兜底）
         if (exporting) { toast("全像素导出进行中，请稍候"); notifyExportDone(false); return }
+        if (extremeRunning()) { toast("极致一瞬显影中，请稍后再导出"); notifyExportDone(false); return }
         if (srBusy) { toast("处理中，请稍候"); notifyExportDone(false); return }
         val bytes = originalBytes ?: run { toast("请先导入图片"); notifyExportDone(false); return }
+        // 完美 M9：首次导出先在后台生成完整链成片并自动保存；再次导出走 exportPerfect 保存
+        if (currentStyle == ColorEngine.Style.PERFECT_M9 && !perfectApplied) {
+            toast("完美 M9 已在后台生成，完成后自动保存，可继续使用")
+            launchPerfect()
+            notifyExportDone(false)
+            return
+        }
+        // L-经典：RAW → DCP 二次映射必须在后台重读 DNG（工作字节是 JPEG，没有相机线性数据）
+        if ((currentStyle == ColorEngine.Style.L_CLASSIC ||
+                currentStyle == ColorEngine.Style.GR3 ||
+                currentStyle == ColorEngine.Style.GRBW ||
+                currentStyle == ColorEngine.Style.L_Q3) && !perfectApplied) {
+            toast("L-经典 正在后台生成，完成后自动保存")
+            launchPerfect()
+            notifyExportDone(false)
+            return
+        }
         // 完美态：成片自带色彩，直接落盘（跳过滤镜链，避免二次套色）
         if (perfectApplied && perfectBytes != null) { exportPerfect(); return }
         // 合成态：超分完成时已自动导出（带徽章），手动导出会产生重复文件
@@ -6814,23 +8221,46 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     private var permissionRetry: (() -> Unit)? = null
 
     /**
-     * 导入前补齐「媒体位置」权限（Android 10+）：系统按它决定返回的图带不带 EXIF GPS。
-     * 只请求一次；拒绝/永久拒绝/低版本都直接继续导入，仅导出无定位，不阻塞主流程。
+     * 导入前补齐权限（Android 10+），任一被拒都不阻塞导入，只降级：
+     * - ACCESS_MEDIA_LOCATION：系统按它决定返回的图带不带 EXIF GPS；
+     * - READ_MEDIA_IMAGES（13+）/ READ_EXTERNAL_STORAGE（10~12）：查「伴生 JPG」补全 RAW
+     *   元数据用（小米专业模式 DNG 缺 GPS，同目录 JPG 有）。
+     *
+     * READ_MEDIA_* 只在「RAW 位置信息补全」开关开着时请求，且只自动问一次
+     * （raw_gps_perm_asked）；拒绝后可在系统设置里补授权，不影响导入本身。
      */
-    private fun requestMediaLocationThen(go: () -> Unit) {
-        if (Build.VERSION.SDK_INT < 29 ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_MEDIA_LOCATION) ==
+    private fun requestImportPermissionsThen(go: () -> Unit) {
+        val wanted = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (SettingsStore.rawGpsFillEnabled(this) && !SettingsStore.rawGpsPermAsked(this) &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                wanted += Manifest.permission.READ_MEDIA_IMAGES
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (SettingsStore.rawGpsFillEnabled(this) && !SettingsStore.rawGpsPermAsked(this) &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                wanted += Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_MEDIA_LOCATION) !=
             PackageManager.PERMISSION_GRANTED
         ) {
+            wanted += Manifest.permission.ACCESS_MEDIA_LOCATION
+        }
+        if (wanted.isEmpty()) {
             go()
             return
         }
+        if (wanted.any { it != Manifest.permission.ACCESS_MEDIA_LOCATION }) {
+            SettingsStore.markRawGpsPermAsked(this)
+        }
         locationRetry = go
-        ActivityCompat.requestPermissions(
-            this,
-            arrayOf(Manifest.permission.ACCESS_MEDIA_LOCATION),
-            1003
-        )
+        ActivityCompat.requestPermissions(this, wanted.toTypedArray(), 1003)
     }
 
     private var locationRetry: (() -> Unit)? = null
@@ -6930,16 +8360,14 @@ class MainActivity : AppCompatActivity(), AiUiHost {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     /**
-     * 右下角小字（txtStyleHint）限宽：右缘不得超过左下按钮行（rowBottomPills）的左缘。
-     * 三段式长文案（如「ARRI 709 · 基础影视 · 干净中性」）超宽时自动折两行、右对齐，
-     * 结构上杜绝与「调节/完美/HDR」重叠。舞台未布局或按钮行尚未测量时直接跳过
-     * （监听器会在其布局完成后再次触发）。下限 140dp 防极端窄屏下小字退化。
+     * 右下角小字（txtStyleHint）限宽（B1 起预览底部已无按钮行，只受舞台宽度约束）。
+     * 三段式长文案（如「ARRI 709 · 基础影视 · 干净中性」）超宽时自动折两行、右对齐。
+     * 舞台未布局时直接跳过（监听器会在其布局完成后再次触发）。下限 140dp 防极端窄屏退化。
      */
     private fun applyHintMaxWidth() {
         val stageW = floatStage.width
         if (stageW <= 0) return
-        val avail = stageW - dp(16) * 2 - dp(8) - rowBottomPills.width
-        val w = maxOf(avail, dp(140))
+        val w = maxOf(stageW - dp(16) * 2, dp(140))
         if (txtStyleHint.maxWidth != w) txtStyleHint.maxWidth = w
         refreshHintWrap()
     }
@@ -6985,6 +8413,14 @@ class MainActivity : AppCompatActivity(), AiUiHost {
 
     private fun fallbackMsg(style: ColorEngine.Style): String =
         if (style == ColorEngine.Style.LM9) "「${style.label}」模型不可用，已切换为 M9"
+        else if (style == ColorEngine.Style.L_CLASSIC)
+            "「L-经典」暂不支持当前机型：缺少该机型的相机色彩档案（DCP）。已改用「M9 蒸馏」近似，色调接近但非精确还原。"
+        else if (style == ColorEngine.Style.GR3)
+            "「GR III」暂不支持当前机型：缺少该机型的相机色彩档案（DCP）。已改用「M9 蒸馏」近似，色调接近但非精确还原。"
+        else if (style == ColorEngine.Style.GRBW)
+            "「GR 黑白」暂不支持当前机型：缺少该机型的相机色彩档案（DCP）。已改用「M9 蒸馏」近似，色调接近但非精确还原。"
+        else if (style == ColorEngine.Style.L_Q3)
+            "「L-Q3」暂不支持当前机型：缺少该机型的相机色彩档案（DCP）。已改用「M9 蒸馏」近似，色调接近但非精确还原。"
         else if (ColorEngine.Style.isLutOnly(style)) "「${style.label}」LUT 加载失败，已输出原图"
         else if (ColorEngine.Style.isCcd(style)) "「${style.label}」模型不可用，已降级为 LUT 模拟（详情见日志）"
         else "「${style.label}」完整链路不可用，已降级为 LUT 模拟"
@@ -7014,62 +8450,99 @@ class MainActivity : AppCompatActivity(), AiUiHost {
             .show()
     }
 
-    /** 临时诊断弹窗：完整错误 + 复制按钮（M13 排查用） */
+    /** 临时诊断弹窗：完整错误 + 复制按钮（M13 排查用；新 UI 弹窗，日志区等宽可滚） */
     private fun showDiagDialog(title: String, detail: String) {
         val tv = TextView(this).apply {
             text = detail
             textSize = 12f
-            setTextColor(Color.WHITE)
-            setPadding(dp(20), dp(16), dp(20), dp(8))
-            movementMethod = android.text.method.ScrollingMovementMethod()
+            setTextColor(LmTheme.textSecondary(this@MainActivity))
+            setTextIsSelectable(true)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
-        val scroll = android.widget.ScrollView(this).apply { addView(tv) }
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle(title)
-            .setView(scroll)
-            .setPositiveButton("复制") { _, _ ->
-                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("portra_error", detail))
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(
+                tv,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            // 代码块底：比弹窗卡低一档的 bg + 12dp 圆角，长文本与说明文字分层
+            background = GlassDrawable.solid(this@MainActivity, LmTheme.bg(this@MainActivity), 12f)
+            clipToOutline = true
+        }
+        val heightDp = (resources.displayMetrics.heightPixels * 0.45f /
+            resources.displayMetrics.density).toInt()
+        LmDialog.builder(this)
+            .title(title)
+            .view(scroll)
+            .contentHeightDp(heightDp)
+            .maxWindowWidthDp(420)
+            .negative("关闭")
+            .positive("复制") {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("portra_error", detail))
                 toast("已复制完整错误")
+                true
             }
-            .setNegativeButton("关闭", null)
             .show()
     }
 
-    /** 诊断日志对话框：顶栏标题长按触发，可复制/清空（排障用） */
+    /**
+     * 诊断日志对话框：长按「设置」触发，可复制/清空（排障用）。
+     *
+     * 2026-11-30：从 MaterialAlertDialog 换到 [LmDialog]——原弹窗父主题钉死 Dark，
+     * 浅色档下是「深底 + 深色字」（不可读），按钮也不跟主题色。
+     */
     private fun showLogDialog() {
         val tv = TextView(this).apply {
             textSize = 11f
-            typeface = android.graphics.Typeface.MONOSPACE
-            setTextColor(Color.WHITE)
-            setPadding(dp(16), dp(12), dp(16), dp(8))
-            movementMethod = android.text.method.ScrollingMovementMethod()
+            typeface = Typeface.MONOSPACE
+            setTextColor(LmTheme.textSecondary(this@MainActivity))
+            setTextIsSelectable(true)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            text = DiagLog.snapshot()
         }
-        val scroll = android.widget.ScrollView(this).apply { addView(tv) }
-        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle("诊断日志（仅内存，不上传）")
-            .setView(scroll)
-            .setPositiveButton("复制") { _, _ ->
-                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("lmoment_log", DiagLog.snapshot()))
-                toast("已复制全部日志")
-            }
-            .setNeutralButton("清空") { _, _ ->
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(
+                tv,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            background = GlassDrawable.solid(this@MainActivity, LmTheme.bg(this@MainActivity), 12f)
+            clipToOutline = true
+        }
+        val heightDp = (resources.displayMetrics.heightPixels * 0.55f /
+            resources.displayMetrics.density).toInt()
+
+        LmDialog.builder(this)
+            .title("诊断日志")
+            .message("仅内存 · 不上传 · 最多 500 条")
+            .view(scroll)
+            .contentHeightDp(heightDp)
+            .maxWindowWidthDp(420)
+            .neutral("清空") {
                 DiagLog.clear()
                 tv.text = DiagLog.snapshot()
+                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
             }
-            .setNegativeButton("关闭", null)
-            .create()
-        dialog.setOnShowListener {
-            tv.text = DiagLog.snapshot()
-            // 打开即定位到最新日志（底部）
-            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-        }
-        dialog.show()
-        dialog.window?.setLayout(
-            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
-            (resources.displayMetrics.heightPixels * 0.75f).toInt()
-        )
+            .negative("关闭")
+            .positive("复制日志") {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("lmoment_log", DiagLog.snapshot()))
+                toast("已复制全部日志")
+                true
+            }
+            .show()
+
+        // 打开即定位到最新日志（底部）
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun View.visible() {
@@ -7080,3 +8553,14 @@ class MainActivity : AppCompatActivity(), AiUiHost {
         visibility = View.GONE
     }
 }
+
+/** 调节参数元数据：手机大滑杆与平板滑杆共用同一批状态变量与 set 逻辑。 */
+data class AdjustParam(
+    val idx: Int,          // 维度索引 0..13，与 dimIndexById 对齐
+    val name: String,      // 亮度/曝光/.../暗角
+    val min: Int,          // 值域下界（±10 档为 -10，百分比档为 0）
+    val max: Int,          // 值域上界
+    val def: Int,          // 默认值（用于「偏离默认才点亮数值」）
+    val get: () -> Int,
+    val set: (Int) -> Unit
+)

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <sched.h>
 #include "libraw/libraw.h"
 
 #define LOG_TAG "RawDecoder"
@@ -167,7 +168,8 @@ Java_com_lmcamera_app_RawDecoder_nativeDecodeWithThr(JNIEnv *env, jclass, jbyteA
  */
 JNIEXPORT jobject JNICALL
 Java_com_lmcamera_app_RawDecoder_nativeDecodeLinear(JNIEnv *env, jclass, jbyteArray data,
-                                                        jdoubleArray wbMul, jboolean half) {
+                                                        jdoubleArray wbMul, jboolean half,
+                                                        jboolean fastPreview) {
     if (data == nullptr) return nullptr;
     jsize len = env->GetArrayLength(data);
     if (len <= 0) return nullptr;
@@ -200,6 +202,7 @@ Java_com_lmcamera_app_RawDecoder_nativeDecodeLinear(JNIEnv *env, jclass, jbyteAr
 
         // 与 OffLineM9 的 rawpy 调用逐项对齐（rawpy 的 user_wb 即 LibRaw 的 user_mul）
         for (int i = 0; i < 4; i++) raw->params.user_mul[i] = mul[i];
+        LOGI("linear wbMul=[%.4f,%.4f,%.4f,%.4f]", mul[0], mul[1], mul[2], mul[3]);
         raw->params.use_camera_wb = 0;
         raw->params.use_auto_wb = 0;
         raw->params.output_color = 0;        // raw：保持相机色彩空间
@@ -209,7 +212,9 @@ Java_com_lmcamera_app_RawDecoder_nativeDecodeLinear(JNIEnv *env, jclass, jbyteAr
         raw->params.no_auto_bright = 1;
         raw->params.bright = 1.0f;
         raw->params.highlight = 0;           // clip
-        raw->params.user_qual = 3;           // AHD
+        // 预览专用快速 demosaic（bilinear）：预览 1600px 下画质差异不可见，解码提速 ~3 倍；
+        // 成片（fastPreview=false）保持 AHD，结果逐字节不变
+        raw->params.user_qual = fastPreview ? 0 : 3;
         raw->params.half_size = half ? 1 : 0;
 
         if (libraw_unpack(raw) != LIBRAW_SUCCESS) {
@@ -224,6 +229,13 @@ Java_com_lmcamera_app_RawDecoder_nativeDecodeLinear(JNIEnv *env, jclass, jbyteAr
         if (img == nullptr) {
             LOGE("make_mem_image failed (linear)");
             break;
+        }
+        LOGI("linear pre_mul=[%.4f,%.4f,%.4f,%.4f] maximum=%u",
+             raw->color.pre_mul[0], raw->color.pre_mul[1],
+             raw->color.pre_mul[2], raw->color.pre_mul[3], raw->color.maximum);
+        {
+            const unsigned short *dbg = (const unsigned short *) img->data;
+            LOGI("linear px0=[%u,%u,%u]", dbg[0], dbg[1], dbg[2]);
         }
 
         int w = img->width;
@@ -246,6 +258,8 @@ Java_com_lmcamera_app_RawDecoder_nativeDecodeLinear(JNIEnv *env, jclass, jbyteAr
         int *head = (int *) mem;
         head[0] = w;
         head[1] = h;
+        // img->data 已是 LibRaw scale_colors 后的 16bit 线性数据（与 rawpy postprocess 一致），
+        // 直接复制即可；不要再按白点二次缩放（会把整体亮度放大数倍、压扁分布，导致 AE 全错）。
         memcpy(mem + 8, img->data, nbytes);
         libraw_dcraw_clear_mem(img);
 
@@ -465,6 +479,24 @@ Java_com_lmcamera_app_RawDecoder_nativeFreeLinear(JNIEnv *env, jclass, jobject b
     if (addr != nullptr) free(addr);
 }
 
+/**
+ * 分配一块 malloc 堆外缓冲并包装成 direct ByteBuffer（仅字节容量，无格式约定）。
+ * 与 nativeDecodeLinear 同一所有权体系：返回值必须且只能由 nativeFreeLinear 释放。
+ *
+ * 2026-12-01 新增：half 兜底降采样（downsampleLinear2x）此前用
+ * ByteBuffer.allocateDirect 分配，其内存归 Java GC（Cleaner）管，
+ * 进 PreviewLinearCache 后被 LRU 逐出时 nativeFreeLinear 对它执行 free() =
+ * 非法释放（双重所有权）→ SIGABRT「Pointer tag ... truncated」。
+ * 降采样缓冲改走本方法分配后，缓存内所有缓冲统一为 native 所有权，逐出释放合法。
+ */
+JNIEXPORT jobject JNICALL
+Java_com_lmcamera_app_RawDecoder_nativeAllocLinear(JNIEnv *env, jclass, jint bytes) {
+    if (bytes <= 0) return nullptr;
+    void *buf = malloc((size_t) bytes);
+    if (buf == nullptr) return nullptr;
+    return env->NewDirectByteBuffer(buf, (jlong) bytes);
+}
+
 // ---- 厂商引擎桥（包名去 leica 的兼容层）----
 //
 // 两个预编译厂商库（无源码）内部按旧包名静态注册 JNI 符号：
@@ -562,6 +594,30 @@ Java_com_codex_lmapp_MadridLegendary_grain(
             "libmadridlegend.so", "Java_com_codex_leicaapp_MadridLegendary_grain"));
     if (!fn) return JNI_FALSE;
     return fn(env, c, bitmap, monopanRunnerPath, cachePath);
+}
+
+/**
+ * 绑定当前线程到 mask 指定的 CPU 集合（bit i = cpu i），返回旧掩码；失败返回 -1。
+ * 线程亲和性批（CpuAffinity）：在 ORT createSession 前绑定调用线程，
+ * ORT IntraOp 线程池子线程继承掩码，推理全程落在大核上。
+ */
+JNIEXPORT jlong JNICALL
+Java_com_lmcamera_app_RawDecoder_cpuAffinityBind(JNIEnv *, jclass, jlong mask) {
+    cpu_set_t old;
+    CPU_ZERO(&old);
+    if (sched_getaffinity(0, sizeof(old), &old) != 0) return -1;
+    cpu_set_t next;
+    CPU_ZERO(&next);
+    for (int i = 0; i < CPU_SETSIZE && i < 64; ++i) {
+        if (mask & (1LL << i)) CPU_SET(i, &next);
+    }
+    if (CPU_COUNT(&next) == 0) return -1;
+    if (sched_setaffinity(0, sizeof(next), &next) != 0) return -1;
+    jlong om = 0;
+    for (int i = 0; i < CPU_SETSIZE && i < 64; ++i) {
+        if (CPU_ISSET(i, &old)) om |= (1LL << i);
+    }
+    return om;
 }
 
 } // extern "C"

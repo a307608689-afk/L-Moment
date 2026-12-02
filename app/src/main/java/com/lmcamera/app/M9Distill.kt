@@ -135,6 +135,9 @@ object M9Distill {
         longEdge: Int = W4K,
     ): ByteArray? {
         lastFail = Fail.NONE
+        // 线程亲和性批：推理段绑大核（必须在 obtainSession/createSession 之前绑定调用线程，
+        // ORT IntraOp 线程池子线程继承掩码）；mode=0 或探测失败时 bind 返回 0，零变化
+        val aff = CpuAffinity.bind()
         return try {
             val t0 = System.currentTimeMillis()
             val styled = styledCached(app, jpeg, crc32(jpeg), longEdge) ?: return null
@@ -162,6 +165,8 @@ object M9Distill {
             markFail(t)
             DiagLog.e(TAG, "蒸馏链失败($lastFail)，回落上一级", t)
             null
+        } finally {
+            CpuAffinity.restore(aff)
         }
     }
 
@@ -172,7 +177,14 @@ object M9Distill {
      * 暖调的实际行为与输入内容的统计/细节有关，在原始图上拟合再套到推理产物上会过冲，
      * 必须在推理产物上拟合。**不走 [styledCached] 单槽缓存**，避免把真实图的 styled 结果挤掉。
      */
-    fun styleOnly(app: Context, jpeg: ByteArray): Bitmap? = styledInternal(app, jpeg)
+    fun styleOnly(app: Context, jpeg: ByteArray): Bitmap? {
+        val aff = CpuAffinity.bind()
+        try {
+            return styledInternal(app, jpeg)
+        } finally {
+            CpuAffinity.restore(aff)
+        }
+    }
 
     private fun styledCached(app: Context, jpeg: ByteArray, hash: Long,
                              longEdge: Int = W4K): Bitmap? {

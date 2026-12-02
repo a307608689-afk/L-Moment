@@ -1,10 +1,10 @@
 <resources>
     <!--
-      Android 12+ 启动画面：splash 背景默认取 windowBackground，这里显式钉成纯黑，
-      避免冷启动时先白一下再进正文。
+      Android 12+ 启动画面：splash 背景默认取 windowBackground，这里显式钉成 window_bg
+      （浅色 #F2F4F7 / 深色黑，values-night 切换），避免冷启动先闪一帧异色再进正文。
       公共项都放在 Base 里，这里只补 v31 独有的一条。
     -->
     <style name="Theme.LMCamera" parent="Base.Theme.LMCamera">
-        <item name="android:windowSplashScreenBackground">#FF000000</item>
+        <item name="android:windowSplashScreenBackground">@color/window_bg</item>
     </style>
 </resources>

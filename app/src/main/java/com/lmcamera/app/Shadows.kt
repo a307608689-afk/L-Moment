@@ -135,11 +135,27 @@ object Shadows {
             work, ToneCurve.of(brightLevel, exposureLevel, highlightLevel,
                 shadowLevel, blackLevel, satLevel, contrastLevel))
         if (adjusted !== work) work.recycle()
-        if (glowLevel != 0) SoftGlow.applyInPlace(adjusted, glowLevel)
+        // 真机崩溃（v1.6.0）：七档曲线全 0 时 ToneCurve 原样返回解码位图（ImageUtils.fromJpeg
+        // 未开 inMutable → 不可变），柔光/颗粒/暗角都是原地写像素 → setPixels 抛
+        // IllegalStateException；只调柔光时同款异常被 SoftGlow 内部 catch 吞掉，导出静默丢效果。
+        // 需要原地改且位图不可变时先转可变副本（adjusted === work，本链唯一所有者）。
+        var target = adjusted
+        if ((glowLevel != 0 || !extras.isNeutral) && !target.isMutable) {
+            val copy = try {
+                target.copy(Bitmap.Config.ARGB_8888, true)
+            } catch (t: Throwable) {
+                null
+            }
+            if (copy != null) {
+                target.recycle()
+                target = copy
+            }
+        }
+        if (glowLevel != 0) SoftGlow.applyInPlace(target, glowLevel)
         // 新维度（色温/色调/黑白/颗粒/暗角）：与预览链同序（柔光之后），单次 encode 前落地
-        val withExtras = if (extras.isNeutral) adjusted else {
-            val out = AdjustOps.applyExtras(adjusted, extras)
-            if (out !== adjusted) adjusted.recycle()
+        val withExtras = if (extras.isNeutral) target else {
+            val out = AdjustOps.applyExtras(target, extras)
+            if (out !== target) target.recycle()
             out
         }
         return MadridLegendary.copyExif(jpeg, ImageUtils.toJpeg(withExtras, 95))

@@ -3,14 +3,14 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#000000"
+    android:background="@android:color/transparent"
     android:fillViewport="true"
     android:scrollbars="none">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#000000"
+        android:background="@android:color/transparent"
         android:orientation="vertical">
 
         <LinearLayout
@@ -46,7 +46,7 @@
                 android:id="@+id/txtRawValue"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="标准"
+                android:text="提亮"
                 android:textColor="#8E8E93"
                 android:textSize="15sp" />
 
@@ -65,7 +65,7 @@
             android:layout_marginTop="6dp"
             android:paddingStart="32dp"
             android:paddingEnd="32dp"
-            android:text="仅影响 RAW 照片，对之后导入的生效。白天大光比偏暗时选「提亮」"
+            android:text="仅影响 RAW 照片，对之后导入的生效。不确定就选「智能」，白天大光比偏暗可选「提亮」"
             android:textColor="#5A5A5E"
             android:textSize="12sp" />
 
@@ -123,6 +123,63 @@
             android:paddingStart="32dp"
             android:paddingEnd="32dp"
             android:text="开 = JPG / HEIF 的影调在 16 位域运算，暗部过渡更连续\n仅在常规导出（长边 ≤4096）生效；全像素直通与 M9 超高分辨率走各自链路\n不影响 RAW、色彩风格与 EXIF（机型/参数/GPS 均保留）"
+            android:textColor="#5A5A5E"
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:id="@+id/rowRawGpsFill"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:layout_marginTop="20dp"
+            android:layout_marginEnd="16dp"
+            android:background="@drawable/bg_settings_row"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingTop="16dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="RAW 位置信息补全"
+                android:textColor="#E8E8EA"
+                android:textSize="15sp" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/txtRawGpsFillValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="开"
+                android:textColor="#8E8E93"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="›"
+                android:textColor="#5A5A5E"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/txtRawGpsFillHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:paddingStart="32dp"
+            android:paddingEnd="32dp"
+            android:text="小米专业模式的 DNG 不写位置，同目录伴生 JPG 带完整信息\n开启后导入 RAW 时从伴生 JPG 补全 GPS / 镜头 / 焦距（首次需允许读取相册）\n只补工作字节，不改动相册里的原文件"
             android:textColor="#5A5A5E"
             android:textSize="12sp" />
 

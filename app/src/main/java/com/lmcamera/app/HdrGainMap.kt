@@ -1257,7 +1257,10 @@ object HdrGainMap {
      * @param strength RAW 档位对应的**强度系数**（0.6/1.0/1.4），不是绝对上限
      * @return null = 不可合成（几何不匹配 / 有效高光过少 / 异常），调用方退回纯 SDR
      */
-    fun synthFromLinear(luma: RawToneMap.Luma16, sdrJpeg: ByteArray, strength: Float): HdrData? {
+    fun synthFromLinear(
+        luma: RawToneMap.Luma16, sdrJpeg: ByteArray, strength: Float,
+        baseEv: Float = SYNTH_BASE_EV, midBoost: Float = 0f
+    ): HdrData? {
         return try {
             if (!isJpeg(sdrJpeg)) return null
             val w = luma.w
@@ -1265,7 +1268,7 @@ object HdrGainMap {
             if (w <= 0 || h <= 0) return null
             val bmp = decodeScaledBytes(sdrJpeg, w, h) ?: return null
             try {
-                synthLinearCore(luma, bmp, strength)
+                synthLinearCore(luma, bmp, strength, baseEv, midBoost)
             } finally {
                 bmp.recycle()
             }
@@ -1297,7 +1300,16 @@ object HdrGainMap {
         }
     }
 
-    private fun synthLinearCore(luma: RawToneMap.Luma16, sdr: Bitmap, strength: Float): HdrData? {
+    private fun smoothStep(a: Float, b: Float, x: Float): Float {
+        if (a == b) return if (x >= b) 1f else 0f
+        val t = ((x - a) / (b - a)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    private fun synthLinearCore(
+        luma: RawToneMap.Luma16, sdr: Bitmap, strength: Float,
+        baseEv: Float = SYNTH_BASE_EV, midBoost: Float = 0f
+    ): HdrData? {
         val t0ms = System.currentTimeMillis()
         val gw = luma.w
         val gh = luma.h
@@ -1333,10 +1345,18 @@ object HdrGainMap {
             val lsdr = sdrLum[i]
             val lli = (luma.data[i].toInt() and 0xFFFF) / 65535f
             val real = (Math.log(((lli + off) / (lsdr + off)).toDouble()) / LN2).toFloat()
-            val gv = (real * s + SYNTH_BASE_EV).coerceIn(0f, MAX_TOTAL_SPAN_LOG2)
+            // 中间调加权（仅极致一瞬）：主体亮度范围（SDR 线性 0.05~0.85）额外增益，
+            // 让"HDR 主体更亮"而暗部/最亮处不变；midBoost=0 时完全不影响（主界面默认）
+            var boost = 1f
+            if (midBoost > 0f) {
+                val wLow = smoothStep(0.03f, 0.15f, lsdr)
+                val wHigh = 1f - smoothStep(0.60f, 0.90f, lsdr)
+                boost = 1f + midBoost * wLow * wHigh
+            }
+            val gv = (real * s * boost + baseEv).coerceIn(0f, MAX_TOTAL_SPAN_LOG2)
             gain[i] = gv
             // 只有「基底之上的真实增益」才算有效，纯 base 的平光场景仍判为无光可还原
-            if (gv > SYNTH_BASE_EV + 0.06f) valid++
+            if (gv > baseEv + 0.06f) valid++
         }
         if (valid * 200 < total) {
             DiagLog.i("HdrGainMap", "线性增益跳过：有效像素 ${pct(valid, total.toLong())} < 0.5%")

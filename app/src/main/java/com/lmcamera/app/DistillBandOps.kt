@@ -228,11 +228,17 @@ object DistillBandOps {
         private var prevPreTail = 0f
         private var hasPrev = false
 
+        /** 线程亲和性批：prepare 时绑大核（ORT 分块行推理所在线程），release 还原。 */
+        private var affSaved: Long = 0L
+
         override fun prepare(reader: ImageUtils.StripSource): Boolean {
             src = reader
+            affSaved = CpuAffinity.bind()
             val s = M9Distill.sessionFor(app)
             if (s == null) {
                 DiagLog.w(TAG, "ORT session 不可用，放弃条带导出")
+                CpuAffinity.restore(affSaved)
+                affSaved = 0L
                 return false
             }
             sess = s
@@ -421,6 +427,8 @@ object DistillBandOps {
             sess = null
             env = null
             FlatHfClean.reset()   // 清跨带 A 场递推状态，避免下次导出用上次的衔接值
+            CpuAffinity.restore(affSaved)
+            affSaved = 0L
             DiagLog.w(TAG, "release，共 $bandCount 带")
         }
 

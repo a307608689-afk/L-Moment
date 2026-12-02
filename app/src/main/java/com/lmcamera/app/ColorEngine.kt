@@ -38,11 +38,33 @@ object ColorEngine {
      * 「P9 鲜艳」=华为 P9 徕卡模式——品牌词只经 styleCatalog 注入，UI 零改动。
      */
     enum class Style(val id: String, val label: String, val desc: String,
-                     val aiDesc: String = "") {
+                     val aiDesc: String = "",
+                     /** 仅 RAW 输入可见/可用（L-经典 依赖 DCP，JPEG 无相机线性数据）。 */
+                     val rawOnly: Boolean = false) {
         M3("M3", "M3", "黑白经典", "徕卡黑白（monopan 式单色）"),
         M9("M9", "M9", "彩色经典", "徕卡 M9 · 彩色经典（经典徕卡彩色，CCD 味）"),
+        // L-经典：源机 DCP → 徕卡 M9 目标机 DCP（二次映射），不叠 17U 调校表。
+        // 参考酷安 @苯宝宝是个醚 的开源方案；仅 RAW 可用（JPEG 无相机线性数据）。
+        L_CLASSIC("L_CLASSIC", "L-经典", "DCP",
+            "徕卡 M9 相机 Adobe Standard 色彩（RAW 二次 DCP 映射，仅 RAW）", rawOnly = true),
         M9P("M9P", "M9+", "彩色经典·激进版", "徕卡 M9+ · 彩色经典激进版（更浓更冲）"),
+        // 完美 M9：RAW 完整 OffLineM9 链（DCP 域桥接 + 按焦距自动选主摄/长焦）；
+        // 无 DNG 时静默走 StyleTrans + ColorFix 后段。归 L-色彩，紧跟 M9+ 之后。
+        // desc 留空：UI 小字只显示「完美 M9」，细节走 aiDesc 与设置页「DCP 校准」开关。
+        PERFECT_M9("PERFECT_M9", "完美 M9", "",
+            "17U 徕卡一瞬 M9 · RAW 完整链（DCP 色彩校准，按焦距自动选主摄/长焦）"),
         M10R("M10R", "M10-R", "暗角颗粒", "徕卡 M10-R · 暗角颗粒（德味街拍）"),
+        // L-M9 / L-P9 / M9 蒸馏：M 系列其余档位。枚举顺序 = L-Moment 全量卡片顺序，
+        // 此处与 FilterCategory.LM 的排列逐项一致（M10-R → L-M9 → L-P9 → M9 蒸馏）。
+        LM9("LM9", "L-M9", "相机直出 · 光学味",
+            "徕卡一瞬 · 相机直出味（17 Ultra 徕卡版 M9 档复刻，光学味浓郁，说「一瞬/光学味」就是它）"),
+        LP9("LP9", "L-P9", "P9 鲜艳", "华为 P9 徕卡鲜艳模式（通透浓郁，风光人像皆宜）"),
+        // M9「一体化蒸馏」微网（整个 M9 重链蒸馏成 0.64MB 学生网，全分辨率 512 分块直出）
+        M9D("M9D", "M9 蒸馏", "一体化微网", "徕卡 M9 · 轻量直出版（与 M9 同观感的快速档）"),
+        // L-Q3：源机 DCP → 徕卡 Q3 目标机 DCP（准确还原）+ 轻 S 曲线/饱和。
+        // Q3 是徕卡里最鲜亮浓郁的一台；仅 RAW 可用。
+        L_Q3("L_Q3", "L-Q3", "鲜亮浓郁 · 德味",
+            "徕卡 Q3 相机 Adobe Standard 色彩（RAW 二次 DCP 映射，仅 RAW）", rawOnly = true),
         M4("M4", "ARRI 2049", "浓青橙 · 电影暗调",
             "银翼杀手 2049 浓青橙电影调（夜景/城市/电影感）"),
         // ARRI 家族：均为「assets 3D LUT 查表 + 颗粒/暗角」单链（arri_bake.py 解析式烘焙）
@@ -80,11 +102,6 @@ object ColorEngine {
             "CCD 粉白（少女感人像，粉调清透）"),
         CCDW("CCDW", "CCD·暖", "暖黄胶片",
             "CCD 暖黄（复古数码柯达感，室内暖光）"),
-        LP9("LP9", "L-P9", "P9 鲜艳", "华为 P9 徕卡鲜艳模式（通透浓郁，风光人像皆宜）"),
-        LM9("LM9", "L-M9", "相机直出 · 光学味",
-            "徕卡一瞬 · 相机直出味（17 Ultra 徕卡版 M9 档复刻，光学味浓郁，说「一瞬/光学味」就是它）"),
-        // M9「一体化蒸馏」微网（整个 M9 重链蒸馏成 0.64MB 学生网，全分辨率 512 分块直出）
-        M9D("M9D", "M9 蒸馏", "一体化微网", "徕卡 M9 · 轻量直出版（与 M9 同观感的快速档）"),
         // F-胶片家族：均为「assets 3D LUT 查表 + 颗粒/暗角」单链（fuji_bake.py 解析式烘焙）
         FCHROME("FCHROME", "经典铬", "哑光纪实 · 低饱和硬调",
             "富士 Classic Chrome 哑光纪实（街拍低饱和硬调）"),
@@ -108,6 +125,13 @@ object ColorEngine {
             "柯达 Kodachrome 浓红反转（实黑，红色浓郁）"),
         // R 色彩家族：均为「assets 3D LUT 查表 + 颗粒/暗角」单链（ricoh_bake.py 解析式烘焙）。
         // 显示名走英文中性化口径（与 ARRI 家族同构），desc 保持中文
+        // GR III：L-经典 通用框架（DCP 二次映射）的首个非徕卡目标机，归 R 色彩最前。
+        // desc 不出现品牌名，只描述观感。
+        GR3("GR3", "GR III", "青绿街拍 · DCP",
+            "青绿街拍（低饱和、肤色偏白，日常/街拍）", rawOnly = true),
+        // GR 黑白：复用 GR III 的 DCP，后段做高对比黑白（实黑冲白 + 粗颗粒）
+        GRBW("GRBW", "GR 黑白", "高对比黑白 · DCP",
+            "高对比黑白（实黑冲白、粗颗粒，街拍人文）", rawOnly = true),
         RPOS("RPOS", "Positive", "正片 · 浓彩反转",
             "理光正片（浓彩反转片，实黑高饱和）"),
         RBLEACH("RBLEACH", "Bleach", "漂白 · 银灰硬调",
@@ -209,6 +233,14 @@ object ColorEngine {
             Style.LP9 -> processLP9(app, input, onFallback)
             Style.LM9 -> processLM9(app, input, onFallback, allowCpuFallback)
             Style.M9D -> processM9D(app, input, onFallback)
+            // L-经典：源机 DCP → 徕卡 M9 目标机（二次映射），仅 RAW
+            Style.L_CLASSIC -> processLClassic(app, input, onFallback, null, "m9")
+            Style.GR3 -> processLClassic(app, input, onFallback, null, "gr3")
+            Style.GRBW -> processLClassic(app, input, onFallback, null, "gr3", true)
+            Style.L_Q3 -> processLClassic(app, input, onFallback, null, "q3")
+            // 完美 M9：JPG 无 DNG 时静默走后段（StyleTrans + ColorFix + 暖调）
+            Style.PERFECT_M9 -> processPerfect(app, input, Style.PERFECT_M9,
+                null, true, null) ?: input
             // F-胶片家族：复用 ARRI 单链（assets LUT 查表 + 颗粒/暗角），配方与 fuji_bake.py 对齐
             Style.FCHROME -> processArriLut(app, input, Style.FCHROME,
                 AlexaLut.LUT_FUJI_CHROME, 0.14f, 0.55f, onFallback)
@@ -371,6 +403,439 @@ object ColorEngine {
     }
 
     /**
+     * L-经典：源机 RAW → DCP 二次映射到徕卡 M9 → sRGB 直出。
+     *
+     * 不叠 17U 调校表（cc15/tdl/gamma152/cv122）、不叠 StyleTrans —— M9 的 DCP 就是最终色彩。
+     * JPG（无相机线性数据）或 DCP 缺失时回落 M9D。
+     */
+    private fun processLClassic(app: Context, input: ByteArray,
+                                onFallback: ((Style) -> Unit)?,
+                                exifFrom: ByteArray? = null,
+                                target: String = "m9",
+                                bw: Boolean = false,
+                                cacheKey: String? = null): ByteArray {
+        // 正常模式 DCP 链不做 HDR 合成（高光靠影调软肩）→ 跳过 luma 抽取，省 1–2s
+        val fe = M9Frontend.b2y(app, input, useDcp = true, target = target, needLuma = false)
+        if (fe != null) {
+            val bmp = android.graphics.Bitmap.createBitmap(fe.argb, fe.w, fe.h,
+                android.graphics.Bitmap.Config.ARGB_8888)
+            // M9：DCP 已给准确色彩，补轻暖调；
+            // GR3：DCP 底色直通校准，风格 LUT 在校准后施加（见下）；
+            // GRBW：同一份 GR DCP，后段转高对比黑白。
+            val styled = when {
+                bw -> applyGrBwTone(bmp)
+                target == "gr3" -> bmp
+                target == "q3" -> {
+                    // 浓郁：DCP + S 曲线/饱和，再补一层暖调（蓝调场景下 0.6 太弱，拉到 0.9）
+                    val toned = applyQ3Tone(bmp)
+                    val warmed = LegendaryPostProcessor.applyWarmLutBitmapBin(
+                        app, toned, "lm_filter_param_m9_snapshot.bin", 0.2f, 0f, 0.3f) ?: toned
+                    if (warmed !== toned) toned.recycle()
+                    warmed
+                }
+                else -> {
+                    // L-经典：LUT 只取极轻的暖色倾向，亮度/色温以相机直出为准
+                    val warmed = LegendaryPostProcessor.applyWarmLutBitmapBin(
+                        app, bmp, "lm_filter_param_m9_snapshot.bin", 0.2f, 0f, 0.3f) ?: bmp
+                    if (warmed !== bmp) bmp.recycle()
+                    warmed
+                }
+            }
+            // 曝光校准：把 DCP 还原的亮度对齐相册观感（L_p50）；黑白跳过白平衡（bw）
+            val leveled = alignExposure(app, styled, input, cacheKey, bw)
+            // GR3：风格 LUT 在校准之后施加——绿→青色相旋转/降饱和是风格特征，
+            // 若在校准前施加会被分段白平衡当「偏色」吃掉（GR 签名消失的根因）
+            // 注意 GRBW 的 target 也是 "gr3"，必须排除（灰度图套彩色 LUT = 重新上色）
+            val finalBmp = if (target == "gr3" && !bw) applyGrStyle(app, leveled) else leveled
+            val out = ImageUtils.toJpeg(finalBmp, 95)
+            finalBmp.recycle()
+            return MadridLegendary.copyExif(exifFrom ?: input, out)
+        }
+        DiagLog.w("Engine", "$target 前段不可用（非 RAW 或 DCP 缺失），回落 M9D")
+        onFallback?.invoke(if (target == "gr3") Style.GR3 else Style.L_CLASSIC)
+        return processM9D(app, input, null)
+    }
+
+    /**
+     * GR III 影调：提亮 0.3EV、轻 S 曲线、降饱和 12%、
+     * 阴影偏青（-R +B）、高光偏黄（+R +G -B）—— 青绿街拍、肤色偏白。
+     */
+    internal fun applyGrTone(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+        for (i in px.indices) {
+            val c = px[i]
+            var r = ((c shr 16) and 0xFF) / 255f
+            var g = ((c shr 8) and 0xFF) / 255f
+            var b = (c and 0xFF) / 255f
+            r = (r * 1.05f).coerceAtMost(1f)
+            g = (g * 1.05f).coerceAtMost(1f)
+            b = (b * 1.05f).coerceAtMost(1f)
+            r = (r - 0.05f * (1 - r) * (1 - r) * (1 - r)).coerceIn(0f, 1f)
+            g = (g - 0.05f * (1 - g) * (1 - g) * (1 - g)).coerceIn(0f, 1f)
+            b = (b - 0.05f * (1 - b) * (1 - b) * (1 - b)).coerceIn(0f, 1f)
+            val y = 0.299f * r + 0.587f * g + 0.114f * b
+            r = y + (r - y) * 0.88f
+            g = y + (g - y) * 0.88f
+            b = y + (b - y) * 0.88f
+            val sh = 1f - y
+            r -= 0.015f * sh
+            b += 0.02f * sh
+            r += 0.01f * y
+            g += 0.01f * y
+            b -= 0.01f * y
+            px[i] = (c and 0xFF000000.toInt()) or
+                    ((r.coerceIn(0f, 1f) * 255 + 0.5f).toInt() shl 16) or
+                    ((g.coerceIn(0f, 1f) * 255 + 0.5f).toInt() shl 8) or
+                    (b.coerceIn(0f, 1f) * 255 + 0.5f).toInt()
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(px, 0, w, 0, 0, w, h)
+        src.recycle()
+        return out
+    }
+
+    /**
+     * GR III 风格 LUT（lut_gr3.bin，65³ 解析式烘焙：绿→青色相旋转、全局降饱和 0.86、
+     * 暗部青影、低饱和白肤）。**必须在校准（alignExposure）之后施加**——
+     * 青绿/降饱和是风格特征，在校准前施加会被分段白平衡当「偏色」修正掉。
+     * LUT 加载失败回落旧版 applyGrTone（保底不空转）。
+     */
+    internal fun applyGrStyle(app: Context, src: Bitmap): Bitmap {
+        val out = com.codex.lmapp.AlexaLut.applyToBitmap(
+            app, src, com.codex.lmapp.AlexaLut.LUT_GR3)
+        if (out != null) {
+            src.recycle()
+            DiagLog.i("Engine", "GR3 风格 LUT 完成")
+            return out
+        }
+        DiagLog.w("Engine", "lut_gr3.bin 加载失败，回落 GR 影调")
+        return applyGrTone(src)
+    }
+
+    /** LAB L 的 50% 分位（专业亮度指标，不受 RGB 加权影响）。 */
+    internal fun labLp50(bmp: Bitmap): Float = labLp(bmp, 50)
+
+    /** LAB L 的指定分位。 */
+    internal fun labLp(bmp: Bitmap, pct: Int): Float {
+        val w = bmp.width
+        val h = bmp.height
+        val step = maxOf(1, maxOf(w, h) / 256)
+        val ys = (0 until h step step).toList()
+        val xs = (0 until w step step).toList()
+        val vals = FloatArray(ys.size * xs.size)
+        var k = 0
+        for (y in ys) for (x in xs) {
+            val c = bmp.getPixel(x, y)
+            val r = ((c shr 16) and 0xFF) / 255f
+            val g = ((c shr 8) and 0xFF) / 255f
+            val b = (c and 0xFF) / 255f
+            val fy = (0.2126f * r + 0.7152f * g + 0.0722f * b)
+            vals[k++] = (116f * Math.cbrt(fy.toDouble()).toFloat() - 16f)
+        }
+        java.util.Arrays.sort(vals)
+        return vals[((vals.size - 1) * pct.coerceIn(0, 100)) / 100]
+    }
+
+    /** 全局增益 + 白平衡校正（R/B 中位比对齐基准），用于把 DCP 还原对齐相册观感。 */
+    internal fun autoLevelWb(src: Bitmap, gain: Float, gR: Float): Bitmap {
+        val w = src.width
+        val h = src.height
+        val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+        val gB = (1.0 / Math.sqrt(gR.toDouble())).toFloat()
+        for (i in px.indices) {
+            val c = px[i]
+            val r = (((c shr 16) and 0xFF) * gain * gR).toInt().coerceIn(0, 255)
+            val g = (((c shr 8) and 0xFF) * gain).toInt().coerceIn(0, 255)
+            val b = ((c and 0xFF) * gain * gB).toInt().coerceIn(0, 255)
+            px[i] = (c and 0xFF000000.toInt()) or (r shl 16) or (g shl 8) or b
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(px, 0, w, 0, 0, w, h)
+        src.recycle()
+        return out
+    }
+
+    /**
+     * 采样分段 R/B 通道中位（下采样，单趟）：返回
+     * `[暗R,暗B,中R,中B,亮R,亮B,全图R,全图B]`；样本 <16 的段记 0（对齐时回退全图档）。
+     * 分段界按 Rec.601 亮度：暗 <64、中 64..192、亮 >192。
+     * [lumaMap] 非空时按「映射后的亮度」划段（用于校正前估计，保证与基准段语义一致）。
+     *
+     * **白点估计只认中性像素**（sat<0.15 且 mx≥16）：饱和像素（红墙/蓝天/绿叶）会把
+     * 风格色偏计成「白平衡误差」，把 GR 档的青绿签名等特征色当偏色修掉。
+     * 中性样本不足的段记 0 回退全图档；全图档也优先用中性样本（总数 <64 才退回全像素，
+     * 兜底整幅无中性色的图，如纯色墙面特写）。基准图与当前图同口径，对称无偏。
+     */
+    private fun bandRB(bmp: Bitmap, lumaMap: FloatArray? = null): FloatArray {
+        val w = bmp.width
+        val h = bmp.height
+        val step = maxOf(1, maxOf(w, h) / 128)
+        val rs = Array(3) { ArrayList<Float>() }
+        val bs = Array(3) { ArrayList<Float>() }
+        val rsAll = ArrayList<Float>()
+        val bsAll = ArrayList<Float>()
+        val rsAllAny = ArrayList<Float>()
+        val bsAllAny = ArrayList<Float>()
+        for (y in 0 until h step step) for (x in 0 until w step step) {
+            val c = bmp.getPixel(x, y)
+            val r = ((c shr 16) and 0xFF).toFloat()
+            val g = ((c shr 8) and 0xFF).toFloat()
+            val b = (c and 0xFF).toFloat()
+            val mx = maxOf(r, g, b)
+            val mn = minOf(r, g, b)
+            val neutral = (mx - mn) < 0.15f * mx && mx >= 16f
+            val l0 = 0.299f * r + 0.587f * g + 0.114f * b
+            val l = if (lumaMap != null) lumaMap[l0.toInt().coerceIn(0, 255)] else l0
+            val band = when {
+                l < 64f -> 0
+                l <= 192f -> 1
+                else -> 2
+            }
+            rsAllAny.add(r); bsAllAny.add(b)
+            if (neutral) {
+                rs[band].add(r); bs[band].add(b)
+                rsAll.add(r); bsAll.add(b)
+            }
+        }
+        val out = FloatArray(8)
+        for (i in 0..2) {
+            if (rs[i].size >= 16) {
+                rs[i].sort(); bs[i].sort()
+                out[i * 2] = rs[i][rs[i].size / 2]
+                out[i * 2 + 1] = bs[i][bs[i].size / 2]
+            }
+        }
+        if (rsAll.size >= 64) {
+            rsAll.sort(); bsAll.sort()
+            out[6] = rsAll[rsAll.size / 2]
+            out[7] = bsAll[bsAll.size / 2]
+        } else {
+            // 整幅几乎没有中性色（纯色墙面/落日特写）：退回全像素口径，保底可估计
+            rsAllAny.sort(); bsAllAny.sort()
+            out[6] = rsAllAny[rsAllAny.size / 2]
+            out[7] = bsAllAny[bsAllAny.size / 2]
+        }
+        return out
+    }
+
+    /**
+     * 曝光 + 白平衡校准：
+     *  亮度目标 = LibRaw 相册观感直出的 L_p50（厂商 ISP 的曝光策略）；
+     *  白平衡目标 = 同一直出的 R/B 中位比——**按亮度分段估计**（暗部/中间/高光各一个修正比，
+     *  段间 256 级线性插值平滑过渡）。单一全局比值无法兼顾「暗偏蓝、亮偏红」的分裂。
+     *  修正比 f 钳位 [0.55, 2.00]（对称增益下单通道 ±√f ≈ ±41%，亮度中性）；通道增益 gR=√f、gB=1/√f（亮度中性，R/B 恰好命中 f，
+     *  不再有旧版 gB=1/√gR 造成的 f×√f = 1.66 倍高光过冲）。
+     * DCP 还原的是「相机响应」的绝对亮度与色温，与厂商 ISP 天然有偏差；这里对齐观感。
+     *
+     * @param bw 输入已是灰度图（GRBW）时传 true：灰度图 R=G=B，白平衡目标比恒为 1，
+     *           若照常施加分段 R/B 增益会把基准图的色温差重新「画」回灰度图上
+     *           （暖场景整体偏红棕、冷场景偏蓝，且按亮度分段不均匀）——
+     *           故黑白只做亮度直方图匹配，白平衡增益恒 1。
+     */
+    internal fun alignExposure(app: Context, styled: Bitmap, dng: ByteArray,
+                               cacheKey: String? = null, bw: Boolean = false): Bitmap {
+        return try {
+            // 基准 = 用户设置的「RAW 解码亮度」档位（App 对「相册观感」的定义，默认提亮）
+            // 基准的 CDF/分段 RB 按 URI 缓存：同一张图多次点击不再重复解码（省 2–3s）
+            val calibKey = cacheKey?.let { "$it|${SettingsStore.rawThr(app)}" }
+            val calib = calibKey?.let { CalibCache.get(it) }
+            val refCdf: FloatArray
+            val refBands: FloatArray
+            if (calib != null) {
+                refCdf = calib.cdf
+                refBands = calib.bands
+            } else {
+                val arr = RawDecoder.nativeDecodeWithThr(dng, SettingsStore.rawThr(app))
+                val ref = if (arr != null && arr.size >= 3 && arr[0] > 0 && arr[1] > 0)
+                    Bitmap.createBitmap(arr, 2, arr[0], arr[0], arr[1], Bitmap.Config.ARGB_8888)
+                else null
+                if (ref == null) return styled
+                refBands = bandRB(ref)
+                refCdf = lumaCdf(ref)
+                if (calibKey != null) CalibCache.put(calibKey, refCdf, refBands)
+                ref.recycle()
+            }
+            // 直方图匹配 LUT 先建：当前图的分段划桶要用「映射后的目标亮度」——
+            // 校准会改变亮度，若按校正前亮度划段，暗部暖化像素会跨段迁移污染中间调统计。
+            val curCdf = lumaCdf(styled)
+            val lut = FloatArray(256)
+            var j = 0
+            for (i in 0 until 256) {
+                val p = curCdf[i]
+                while (j < 255 && refCdf[j] < p) j++
+                lut[i] = i + 0.7f * (j - i)
+            }
+            val gRLut = FloatArray(256)
+            val gBLut = FloatArray(256)
+            if (bw) {
+                // 黑白：跳过分段白平衡（增益恒 1），只做亮度直方图匹配
+                java.util.Arrays.fill(gRLut, 1f)
+                java.util.Arrays.fill(gBLut, 1f)
+            } else {
+                val curBands = bandRB(styled, lut)
+                // 分段白平衡增益：f = 目标 R/B ÷ 当前 R/B；任一侧段样本不足回退全图档
+                fun gains(mr: Float, mb: Float, cr: Float, cb: Float): Pair<Float, Float> {
+                    val f = ((mr / maxOf(mb, 1f)) / maxOf(cr / maxOf(cb, 1f), 0.01f))
+                        .coerceIn(0.55f, 2.00f)
+                    val g = Math.sqrt(f.toDouble()).toFloat()
+                    return Pair(g, 1f / g)
+                }
+                fun bandOrFull(b: Int): Pair<Float, Float> =
+                    if (refBands[b * 2] > 0f && curBands[b * 2] > 0f)
+                        gains(refBands[b * 2], refBands[b * 2 + 1], curBands[b * 2], curBands[b * 2 + 1])
+                    else gains(refBands[6], refBands[7], curBands[6], curBands[7])
+                val (gdR, gdB) = bandOrFull(0)
+                val (gmR, gmB) = bandOrFull(1)
+                val (ghR, ghB) = bandOrFull(2)
+                fun mix(a: Pair<Float, Float>, b: Pair<Float, Float>, t: Float) =
+                    Pair(a.first + (b.first - a.first) * t, a.second + (b.second - a.second) * t)
+                // 锚点 luma 32/128/224 之间线性插值成 256 级增益表（段边界平滑过渡防色带）
+                for (l in 0 until 256) {
+                    val g = when {
+                        l < 32 -> Pair(gdR, gdB)
+                        l < 128 -> mix(Pair(gdR, gdB), Pair(gmR, gmB), (l - 32) / 96f)
+                        l < 224 -> mix(Pair(gmR, gmB), Pair(ghR, ghB), (l - 128) / 96f)
+                        else -> Pair(ghR, ghB)
+                    }
+                    gRLut[l] = g.first
+                    gBLut[l] = g.second
+                }
+                DiagLog.i("Engine",
+                    "直方图匹配完成 wbR 暗=%.2f 中=%.2f 亮=%.2f".format(gdR, gmR, ghR))
+            }
+            // 4) 逐像素按亮度查表，RGB 等比缩放（保持色度），白平衡最后叠加
+            //    增益按「映射后的目标亮度」索引：段归属与估计阶段一致
+            val w = styled.width
+            val h = styled.height
+            val px = IntArray(w * h)
+            styled.getPixels(px, 0, w, 0, 0, w, h)
+            for (i in px.indices) {
+                val c = px[i]
+                val r = ((c shr 16) and 0xFF).toFloat()
+                val g = ((c shr 8) and 0xFF).toFloat()
+                val b = (c and 0xFF).toFloat()
+                val curL = 0.299f * r + 0.587f * g + 0.114f * b
+                val outL = lut[curL.toInt().coerceIn(0, 255)]
+                val k = if (curL > 0.5f) outL / curL else 1f
+                val li = outL.toInt().coerceIn(0, 255)
+                val nr = (r * k * gRLut[li]).toInt().coerceIn(0, 255)
+                val ng = (g * k).toInt().coerceIn(0, 255)
+                val nb = (b * k * gBLut[li]).toInt().coerceIn(0, 255)
+                px[i] = (c and 0xFF000000.toInt()) or (nr shl 16) or (ng shl 8) or nb
+            }
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            out.setPixels(px, 0, w, 0, 0, w, h)
+            styled.recycle()
+            out
+        } catch (t: Throwable) {
+            DiagLog.w("Engine", "直方图匹配失败（保持原亮度）: ${t.message}")
+            styled
+        }
+    }
+
+    /** 256 级 Rec.601 亮度直方图的累积分布（0..1）。 */
+    private fun lumaCdf(bmp: Bitmap): FloatArray {
+        val w = bmp.width
+        val h = bmp.height
+        val step = maxOf(1, maxOf(w, h) / 256)
+        val hist = IntArray(256)
+        var total = 0
+        for (y in 0 until h step step) for (x in 0 until w step step) {
+            val c = bmp.getPixel(x, y)
+            val l = (0.299f * ((c shr 16) and 0xFF) +
+                    0.587f * ((c shr 8) and 0xFF) +
+                    0.114f * (c and 0xFF)).toInt().coerceIn(0, 255)
+            hist[l]++
+            total++
+        }
+        val cdf = FloatArray(256)
+        var acc = 0
+        for (i in 0 until 256) {
+            acc += hist[i]
+            cdf[i] = acc.toFloat() / maxOf(total, 1)
+        }
+        return cdf
+    }
+
+    /**
+     * Q3 影调：轻 S 曲线（暗部 −0.04 / 中间 +0.03 / 软肩 −0.10）+ 饱和 +8%。
+     * Q3 的 DCP 已给「饱和、暖」的底色，这里只补「鲜亮」的对比。
+     */
+    internal fun applyQ3Tone(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+        fun curve(v: Float): Float {
+            val d = 1f - v
+            // 暗部轻压 + 中间调轻提（-0.04 会整体偏暗；+0.02 提亮但不灰）
+            var y = v - 0.02f * d * d * d + 0.02f * Math.sin(Math.PI * v.toDouble()).toFloat()
+            if (v > 0.9f) {
+                val t = (v - 0.9f) / 0.1f
+                y -= 0.10f * t * t
+            }
+            return y.coerceIn(0f, 1f)
+        }
+        for (i in px.indices) {
+            val c = px[i]
+            val r0 = ((c shr 16) and 0xFF) / 255f
+            val g0 = ((c shr 8) and 0xFF) / 255f
+            val b0 = (c and 0xFF) / 255f
+            // 整体提亮（中档：R×1.18 / G×1.14 / B×1.12，蓝调场景 R 极低，靠增益抬"鲜"）
+            var r = (curve(r0) * 1.18f).coerceAtMost(1f)
+            var g = (curve(g0) * 1.14f).coerceAtMost(1f)
+            var b = (curve(b0) * 1.12f).coerceAtMost(1f)
+            // 饱和 +20%（Q3 的德味是"浓"，不是"亮"）
+            val y = 0.299f * r + 0.587f * g + 0.114f * b
+            r = (y + (r - y) * 1.20f).coerceIn(0f, 1f)
+            g = (y + (g - y) * 1.20f).coerceIn(0f, 1f)
+            b = (y + (b - y) * 1.20f).coerceIn(0f, 1f)
+            px[i] = (c and 0xFF000000.toInt()) or
+                    ((r * 255f + 0.5f).toInt() shl 16) or
+                    ((g * 255f + 0.5f).toInt() shl 8) or
+                    (b * 255f + 0.5f).toInt()
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(px, 0, w, 0, 0, w, h)
+        src.recycle()
+        return out
+    }
+
+    /**
+     * GR 黑白（Hi-Contrast B&W）：亮度灰度 + 硬 S（实黑冲白）+ 粗颗粒。
+     * 灰度用 Rec.601 亮度，避免彩色噪点残留。
+     */
+    internal fun applyGrBwTone(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+        val rnd = java.util.Random(0x5EEDBEEFL)
+        for (i in px.indices) {
+            val c = px[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            var y = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+            // 硬 S：暗部轻压（保留层次），高光冲白
+            y = (y - 0.10f * (1 - y) * (1 - y) * (1 - y) + 0.08f * y * y).coerceIn(0f, 1f)
+            // 粗颗粒（暗部强、亮部弱）
+            val k = 0.05f * (0.4f + 0.6f * (1f - y))
+            val n = (rnd.nextFloat() + rnd.nextFloat() + rnd.nextFloat() - 1.5f) * 24f * k
+            val v = (y * 255f + n).toInt().coerceIn(0, 255)
+            px[i] = (c and 0xFF000000.toInt()) or (v shl 16) or (v shl 8) or v
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(px, 0, w, 0, 0, w, h)
+        src.recycle()
+        return out
+    }
+
+    /**
      * 「完美档」：OffLineM9 后段全量管线（StyleTrans high + 真 ColorFix + LeicaFilter），
      * 不套色——M9 色彩由 OffLineM9 管线自带，避免二次套色。
      *
@@ -384,19 +849,34 @@ object ColorEngine {
      */
     fun processPerfect(context: Context, jpeg: ByteArray, style: Style,
                        dng: ByteArray? = null,
-                       onProgress: ((Int) -> Unit)? = null): ByteArray? {
+                       useDcp: Boolean = true,
+                       onProgress: ((Int) -> Unit)? = null,
+                       cacheKey: String? = null): ByteArray? {
         val app = context.applicationContext
-        // ---- 二期：RAW 完整 OffLineM9 管线（前段 7 节点 + 后段；仅 M9/M9+ 语义）----
-        if (dng != null && dng.isNotEmpty() && style != Style.M10R) {
+        // ---- L-经典：RAW → 源机 DCP → 徕卡 M9 目标机 DCP（二次映射），仅 RAW ----
+        if (dng != null && dng.isNotEmpty() && style == Style.L_CLASSIC) {
             val exifFrom = ImageUtils.normalizeExifOrientation(jpeg)
-            M9Perfect.runFull(app, dng, exifFrom, onProgress)?.let { out ->
-                return when (style) {
-                    Style.M9P -> boostSaturationContrast(out, M9P_BOOST_SATURATION,
-                        M9P_BOOST_CONTRAST, M9P_BOOST_WARM)
-                    else -> out
-                }
+            return processLClassic(app, dng, null, exifFrom, "m9", false, cacheKey)
+        }
+        if (dng != null && dng.isNotEmpty() && style == Style.GR3) {
+            val exifFrom = ImageUtils.normalizeExifOrientation(jpeg)
+            return processLClassic(app, dng, null, exifFrom, "gr3", false, cacheKey)
+        }
+        if (dng != null && dng.isNotEmpty() && style == Style.GRBW) {
+            val exifFrom = ImageUtils.normalizeExifOrientation(jpeg)
+            return processLClassic(app, dng, null, exifFrom, "gr3", true, cacheKey)
+        }
+        if (dng != null && dng.isNotEmpty() && style == Style.L_Q3) {
+            val exifFrom = ImageUtils.normalizeExifOrientation(jpeg)
+            return processLClassic(app, dng, null, exifFrom, "q3", false, cacheKey)
+        }
+        // ---- RAW 完整 OffLineM9 管线（仅 PERFECT_M9：DCP 桥接 + 按焦距自动选主摄/长焦）----
+        if (dng != null && dng.isNotEmpty() && style == Style.PERFECT_M9) {
+            val exifFrom = ImageUtils.normalizeExifOrientation(jpeg)
+            M9Perfect.runFull(app, dng, exifFrom, onProgress, useDcp = useDcp)?.let { out ->
+                return out
             }
-            DiagLog.w("Engine", "完美档完整管线不可用，回落后段（JPEG 路径）")
+            DiagLog.w("Engine", "完美 M9 完整管线不可用，回落后段（JPEG 路径）")
         }
         var work = ImageUtils.normalizeExifOrientation(jpeg)
         if (style == Style.M10R) work = MadridLegendary.process(app, work, "M10R")

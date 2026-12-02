@@ -55,33 +55,57 @@ object M9Perfect {
      * @return 处理后 JPEG；任何失败返回 null（调用方回落到一期后段或提示失败）
      */
     fun runFull(app: Context, dng: ByteArray, exifFrom: ByteArray,
-                onProgress: ((Int) -> Unit)? = null): ByteArray? {
+                onProgress: ((Int) -> Unit)? = null,
+                camera: String = "auto", useDcp: Boolean = true): ByteArray? {
         return try {
             val t0 = System.currentTimeMillis()
             onProgress?.invoke(3)
 
-            val fe = M9Frontend.b2y(app, dng) ?: run {
+            val fe = M9Frontend.b2y(app, dng, camera = camera, useDcp = useDcp) ?: run {
                 DiagLog.w(TAG, "前段不可用，回落一期后段")
                 return null
             }
             onProgress?.invoke(38)
 
-            val src = Bitmap.createBitmap(fe.argb, fe.w, fe.h, Bitmap.Config.ARGB_8888)
+            // 后段输入用「相机直出 sRGB」：M9 前段输出是准确的中性渲染（蓝调场景偏冷紫），
+            // 与 StyleTrans 的输入域（17U 相机直出）不一致，硬接会把画面推成冷紫。
+            // 前段只保留 lux/cct/zoom 供 LeicaFilter 使用。
+            val direct = RawDecoder.nativeDecodeWithThr(dng, SettingsStore.rawThr(app))
+            direct?.let { a ->
+                if (a.size > 3) {
+                    val w0 = a[0]; val h0 = a[1]; val total = w0 * h0
+                    val step = Math.max(1, total / 50000)
+                    var r = 0L; var g = 0L; var b = 0L; var n = 0L
+                    var i = 0
+                    while (i < total) {
+                        val c = a[2 + i]
+                        r += ((c shr 16) and 0xFF).toLong()
+                        g += ((c shr 8) and 0xFF).toLong()
+                        b += (c and 0xFF).toLong()
+                        n++
+                        i += step
+                    }
+                    if (n > 0) DiagLog.w(TAG, "direct ${w0}x$h0 均值 R=${r / n} G=${g / n} B=${b / n}")
+                }
+            }
+            val src = if (direct != null && direct.size >= 3 && direct[0] > 0 && direct[1] > 0) {
+                Bitmap.createBitmap(direct, 2, direct[0], direct[0], direct[1],
+                    Bitmap.Config.ARGB_8888)
+            } else {
+                Bitmap.createBitmap(fe.argb, fe.w, fe.h, Bitmap.Config.ARGB_8888)
+            }
             val styled = styledFixed(app, src, 38, 60, 92, onProgress) ?: return null
 
-            // LeicaFilter（StyleTrans 已跑过 → snapshot 参数）
-            val sw = styled.width
-            val sh = styled.height
-            val px = IntArray(sw * sh)
-            styled.getPixels(px, 0, sw, 0, 0, sw, sh)
-            styled.recycle()
-            onProgress?.invoke(93)
+            // 暖调 LUT（与 JPG 后段一致）
+            val warmed = LegendaryPostProcessor.applyWarmLutBitmapBin(
+                app, styled, "lm_filter_param_m9_snapshot.bin",
+                0.6f, -0.95f, 0.3f) ?: styled
+            if (warmed !== styled) styled.recycle()
 
-            val filtered = M9ParamFilter.applyArgb(app, px, sw, sh,
-                fe.luxIndex, fe.cct, fe.zoom, "common", true)
-            px.fill(0)
-            val outBmp = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
-            outBmp.setPixels(filtered, 0, sw, 0, 0, sw, sh)
+            // 与 JPG 后段对齐：只做暖调，不做 LeicaFilter。
+            // （LeicaFilter 的暗角随 zoom 放大，tele 下会把整幅压成深蓝，且 JPG 路径从未用它。）
+            onProgress?.invoke(93)
+            val outBmp = warmed
 
             val encoded = JpegEnc.encode(outBmp)
             outBmp.recycle()
@@ -146,7 +170,7 @@ object M9Perfect {
      *
      * @param pNet 网络前进度、pDone 网络后（ColorFix 起点）、pEnd 完成前
      */
-    private fun styledFixed(app: Context, src: Bitmap, pNet: Int, pDone: Int, pEnd: Int,
+    internal fun styledFixed(app: Context, src: Bitmap, pNet: Int, pDone: Int, pEnd: Int,
                             onProgress: ((Int) -> Unit)?): Bitmap? {
         val st = M9OrtFallback.styletransSession(app) ?: return null
         val cf = colorfixSession(app) ?: return null
@@ -337,7 +361,7 @@ object M9Perfect {
         val buf = ByteBuffer.allocateDirect(4 * BATCH * 6 * tilePlane)
             .order(ByteOrder.nativeOrder()).asFloatBuffer()
 
-        // GPU 通道（设置页开关，默认关）：一次一块（batch=1），失败该块回落 ORT。
+        // GPU 通道（设置页开关，默认开）：一次一块（batch=1），失败该块回落 ORT。
         // var：首次标定判负后，本张图剩下的块立即改走 CPU。
         var useGpu = GpuNet.isEnabled(app) &&
                 GpuNet.prepare(app, GpuNet.Model.COLORFIX, arrayOf(intArrayOf(6, TILE, TILE)))
@@ -456,21 +480,27 @@ object M9Perfect {
         buf: java.nio.FloatBuffer,
         n: Int
     ): FloatArray? {
-        val need = n * 6 * TILE * TILE
-        val view = buf.duplicate()
-        view.position(0)
-        view.limit(minOf(need, view.capacity()))
-        var arr: FloatArray? = null
-        OnnxTensor.createTensor(env, view,
-            longArrayOf(n.toLong(), 6, TILE.toLong(), TILE.toLong())).use { tIn ->
-            sess.run(mapOf("x" to tIn)).use { res ->
-                val fb = (res[0] as OnnxTensor).floatBuffer
-                val a = FloatArray(fb.remaining())
-                fb.get(a)
-                arr = a
+        // 线程亲和性批：ORT 推理段绑大核
+        val aff = CpuAffinity.bind()
+        try {
+            val need = n * 6 * TILE * TILE
+            val view = buf.duplicate()
+            view.position(0)
+            view.limit(minOf(need, view.capacity()))
+            var arr: FloatArray? = null
+            OnnxTensor.createTensor(env, view,
+                longArrayOf(n.toLong(), 6, TILE.toLong(), TILE.toLong())).use { tIn ->
+                sess.run(mapOf("x" to tIn)).use { res ->
+                    val fb = (res[0] as OnnxTensor).floatBuffer
+                    val a = FloatArray(fb.remaining())
+                    fb.get(a)
+                    arr = a
+                }
             }
+            return arr
+        } finally {
+            CpuAffinity.restore(aff)
         }
-        return arr
     }
 
     private fun colorfixSession(app: Context): OrtSession? {

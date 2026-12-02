@@ -1,68 +1,78 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  设置首屏（二级）：只放分类入口 + 当前状态摘要。
-  明细全部在各自的三级页（settings_page_*.xml）里；摘要随设置改动实时刷新。
+  设置首屏（严格对齐 Inkvol SettingsHome 规格）：
+  分组卡 = 垂直三行（组标题 15sp SemiBold / 摘要副标题 13sp / 「N 项设置」11sp primary），
+  圆角 20dp、padding 16/14、卡距 8dp；底色与描边由代码 applyInkvolSkin 按 token 统一刷。
 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#000000"
+    android:background="@android:color/transparent"
     android:fillViewport="true"
     android:scrollbars="none">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#000000"
         android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/txtHubTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="20dp"
+            android:layout_marginTop="12dp"
+            android:layout_marginEnd="20dp"
+            android:text="设置"
+            android:textSize="30sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtHubSubtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="20dp"
+            android:layout_marginTop="2dp"
+            android:layout_marginEnd="20dp"
+            android:text="选择设置分组"
+            android:textSize="15sp" />
 
         <LinearLayout
             android:id="@+id/rowNavDisplay"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginStart="16dp"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="16dp"
             android:layout_marginEnd="16dp"
-            android:background="@drawable/bg_settings_row"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:paddingStart="16dp"
-            android:paddingTop="16dp"
+            android:paddingTop="14dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="16dp">
+            android:paddingBottom="14dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="打开与显示"
-                android:textColor="#E8E8EA"
-                android:textSize="15sp" />
-
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:textSize="15sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/txtNavDisplay"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
                 android:ellipsize="end"
-                android:maxWidth="190dp"
                 android:maxLines="1"
                 android:text="L-Moment"
-                android:textColor="#8E8E93"
-                android:textSize="15sp" />
+                android:textSize="13sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="›"
-                android:textColor="#5A5A5E"
-                android:textSize="15sp" />
+                android:layout_marginTop="8dp"
+                android:text="3 项设置"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -72,46 +82,35 @@
             android:layout_marginStart="16dp"
             android:layout_marginTop="8dp"
             android:layout_marginEnd="16dp"
-            android:background="@drawable/bg_settings_row"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:paddingStart="16dp"
-            android:paddingTop="16dp"
+            android:paddingTop="14dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="16dp">
+            android:paddingBottom="14dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="画质与性能"
-                android:textColor="#E8E8EA"
-                android:textSize="15sp" />
-
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:textSize="15sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/txtNavQuality"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
                 android:ellipsize="end"
-                android:maxWidth="190dp"
                 android:maxLines="1"
                 android:text="高位深 关 · GPU 关"
-                android:textColor="#8E8E93"
-                android:textSize="15sp" />
+                android:textSize="13sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="›"
-                android:textColor="#5A5A5E"
-                android:textSize="15sp" />
+                android:layout_marginTop="8dp"
+                android:text="4 项设置"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -121,46 +120,35 @@
             android:layout_marginStart="16dp"
             android:layout_marginTop="8dp"
             android:layout_marginEnd="16dp"
-            android:background="@drawable/bg_settings_row"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:paddingStart="16dp"
-            android:paddingTop="16dp"
+            android:paddingTop="14dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="16dp">
+            android:paddingBottom="14dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="导出与元数据"
-                android:textColor="#E8E8EA"
-                android:textSize="15sp" />
-
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:textSize="15sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/txtNavExport"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
                 android:ellipsize="end"
-                android:maxWidth="190dp"
                 android:maxLines="1"
                 android:text="徽章 开 · 默认目录"
-                android:textColor="#8E8E93"
-                android:textSize="15sp" />
+                android:textSize="13sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="›"
-                android:textColor="#5A5A5E"
-                android:textSize="15sp" />
+                android:layout_marginTop="8dp"
+                android:text="5 项设置"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -170,46 +158,35 @@
             android:layout_marginStart="16dp"
             android:layout_marginTop="8dp"
             android:layout_marginEnd="16dp"
-            android:background="@drawable/bg_settings_row"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:paddingStart="16dp"
-            android:paddingTop="16dp"
+            android:paddingTop="14dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="16dp">
+            android:paddingBottom="14dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="AI 服务"
-                android:textColor="#E8E8EA"
-                android:textSize="15sp" />
-
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:textSize="15sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/txtNavAi"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
                 android:ellipsize="end"
-                android:maxWidth="190dp"
                 android:maxLines="1"
                 android:text="未配置"
-                android:textColor="#8E8E93"
-                android:textSize="15sp" />
+                android:textSize="13sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="›"
-                android:textColor="#5A5A5E"
-                android:textSize="15sp" />
+                android:layout_marginTop="8dp"
+                android:text="1 项设置"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -219,46 +196,35 @@
             android:layout_marginStart="16dp"
             android:layout_marginTop="8dp"
             android:layout_marginEnd="16dp"
-            android:background="@drawable/bg_settings_row"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:paddingStart="16dp"
-            android:paddingTop="16dp"
+            android:paddingTop="14dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="16dp">
+            android:paddingBottom="14dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="我的色彩"
-                android:textColor="#E8E8EA"
-                android:textSize="15sp" />
-
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:textSize="15sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/txtNavColors"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
                 android:ellipsize="end"
-                android:maxWidth="190dp"
                 android:maxLines="1"
                 android:text="备份与分享"
-                android:textColor="#8E8E93"
-                android:textSize="15sp" />
+                android:textSize="13sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="›"
-                android:textColor="#5A5A5E"
-                android:textSize="15sp" />
+                android:layout_marginTop="8dp"
+                android:text="3 项设置"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <Space

@@ -120,7 +120,13 @@ public final class MadridShader {
             opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             Bitmap bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, opts);
             if (bmp == null) return jpeg;
-            apply(bmp, density, vignetteStrength);
+            // 线程提速方案 A：单线程像素段绑 prime 核
+            long affSaved = com.lmcamera.app.CpuAffinity.bindBest();
+            try {
+                apply(bmp, density, vignetteStrength);
+            } finally {
+                com.lmcamera.app.CpuAffinity.restore(affSaved);
+            }
             byte[] encoded = com.lmcamera.app.JpegEnc.encode(bmp, quality);
             bmp.recycle();
             // 回填源 JPEG 的 APP1(Exif) 段：机型/拍摄参数/GPS 位置随链路整体保留。

@@ -1,5 +1,6 @@
 package com.lmcamera.app
 
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
@@ -27,8 +28,9 @@ import kotlin.math.min
  */
 object CategoryPopup {
 
-    /** 一行数据：分类 id / 主标题 / 右侧副标题（两行排布时作为标题下方的说明） */
-    data class Item(val id: String, val title: String, val subtitle: String)
+    /** 一行数据：分类 id / 主标题 / 右侧副标题（两行排布时作为标题下方的说明）；
+     *  [swatch] 非空时标题前画 12dp 圆形色点（主题色色板用） */
+    data class Item(val id: String, val title: String, val subtitle: String, val swatch: Int? = null)
 
     private const val PANEL_MIN_WIDTH_DP = 220
     private const val PANEL_MAX_WIDTH_DP = 288
@@ -43,10 +45,7 @@ object CategoryPopup {
     private const val TITLE_SIZE_SP = 15f
     private const val SUBTITLE_SIZE_SP = 12f
 
-    private val COLOR_CHECK = Color.parseColor("#FF453A")
-    private val COLOR_TITLE = Color.parseColor("#C7C7CC")
-    private val COLOR_SUBTITLE = Color.parseColor("#8E8E93")
-    private val COLOR_DIVIDER = Color.parseColor("#2C2C2E")
+    // （token 化）配色改由 show() 内按 anchor.context 实时取色（深浅两档）
 
     /**
      * 在 [anchor] 下方弹出列表。
@@ -79,6 +78,12 @@ object CategoryPopup {
         val rowMinHeight = dp(ROW_MIN_HEIGHT_DP)
 
         var popup: PopupWindow? = null
+
+        // token：深浅两档实时取色
+        val colorCheck = LmTheme.primaryOn(ctx)
+        val colorTitle = LmTheme.textPrimary(ctx)
+        val colorSubtitle = LmTheme.textSecondary(ctx)
+        val colorDivider = LmTheme.settingsCardOutline(ctx)
 
         // ---- 1) 先量文字：决定面板宽度，以及是否改用上下两行 ----
         fun measureWidth(label: String, sizeSp: Float): Int {
@@ -119,7 +124,6 @@ object CategoryPopup {
         fun newRow(): LinearLayout = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ContextCompat.getDrawable(ctx, R.drawable.bg_popup_item)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 if (stacked) ViewGroup.LayoutParams.WRAP_CONTENT else rowMinHeight
@@ -136,16 +140,31 @@ object CategoryPopup {
 
         fun itemRow(item: Item, selected: Boolean): LinearLayout {
             val row = newRow()
+            if (selected) {
+                // 选中行：主题色浸染（克制方案）
+                row.background = LmTheme.selectedSoft(ctx, 10f)
+            }
             row.addView(TextView(ctx).apply {
                 text = "✓"
                 textSize = 14f
                 gravity = Gravity.CENTER
-                setTextColor(if (selected) COLOR_CHECK else Color.TRANSPARENT)
+                setTextColor(if (selected) colorCheck else Color.TRANSPARENT)
                 layoutParams = LinearLayout.LayoutParams(
                     checkWidth, ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             })
-            val titleColor = if (selected) Color.WHITE else COLOR_TITLE
+            item.swatch?.let { sw ->
+                row.addView(View(ctx).apply {
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(sw)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(12), dp(12)).apply {
+                        marginEnd = dp(8)
+                    }
+                })
+            }
+            val titleColor = colorTitle
             if (stacked) {
                 // 两行：标题在上（最多 2 行），说明在下（自由换行，不截断）
                 val column = LinearLayout(ctx).apply {
@@ -169,7 +188,7 @@ object CategoryPopup {
                     column.addView(TextView(ctx).apply {
                         text = item.subtitle
                         textSize = SUBTITLE_SIZE_SP
-                        setTextColor(COLOR_SUBTITLE)
+                        setTextColor(colorSubtitle)
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -195,7 +214,7 @@ object CategoryPopup {
                         textSize = SUBTITLE_SIZE_SP
                         isSingleLine = true
                         ellipsize = TextUtils.TruncateAt.END
-                        setTextColor(COLOR_SUBTITLE)
+                        setTextColor(colorSubtitle)
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -214,7 +233,6 @@ object CategoryPopup {
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = ContextCompat.getDrawable(ctx, R.drawable.bg_popup_item)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, rowMinHeight
                 )
@@ -230,7 +248,7 @@ object CategoryPopup {
                 text = item.title
                 textSize = TITLE_SIZE_SP
                 isSingleLine = true
-                setTextColor(COLOR_TITLE)
+                setTextColor(colorTitle)
                 layoutParams = LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                 )
@@ -238,7 +256,7 @@ object CategoryPopup {
             row.addView(TextView(ctx).apply {
                 text = "▸"
                 textSize = 13f
-                setTextColor(COLOR_SUBTITLE)
+                setTextColor(colorSubtitle)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -255,7 +273,7 @@ object CategoryPopup {
 
         if (footer.isNotEmpty()) {
             panel.addView(View(ctx).apply {
-                setBackgroundColor(COLOR_DIVIDER)
+                setBackgroundColor(colorDivider)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
                 ).apply {
@@ -268,7 +286,7 @@ object CategoryPopup {
             footer.forEach { panel.addView(footerRow(it)) }
         }
 
-        // ---- 2) 高度兜底：锚点靠下、列表又长时套滚动容器，避免下半截被系统裁掉 ----
+        // ---- 2) 高度兜底：锚点靠下、列表又长时向上弹 / 套滚动容器，避免下半截被系统裁掉 ----
         panel.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
@@ -280,10 +298,19 @@ object CategoryPopup {
         anchor.getWindowVisibleDisplayFrame(visible)
         val spaceBelow = visible.bottom - (anchorPos[1] + anchor.height) - dp(16)
         val spaceAbove = anchorPos[1] - visible.top - dp(16)
-        val maxHeight = max(spaceBelow, spaceAbove)
+        // 方向决策：showAsDropDown 只能向下弹。下方放不下且上方更宽裕 → 向上弹；
+        // 否则（贴屏底的行，如画质页 GPU 加速）第二项会被裁到屏幕外。
+        val dropUp = panelHeight > spaceBelow && spaceAbove > spaceBelow
+        val avail = if (dropUp) spaceAbove else spaceBelow
 
-        val panelBg = ContextCompat.getDrawable(ctx, R.drawable.bg_popup)
-        val scrollable = maxHeight > 0 && panelHeight > maxHeight
+        // 实色面板：surface 底 + 细描边（用户定稿：实色、无遮罩）
+        val panelBg = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = dp(12).toFloat()
+            setColor(LmTheme.surface(ctx))
+            setStroke(dp(1), LmTheme.settingsCardOutline(ctx))
+        }
+        val scrollable = avail > 0 && panelHeight > avail
         val root: View
         if (scrollable) {
             root = ScrollView(ctx).apply {
@@ -304,12 +331,12 @@ object CategoryPopup {
             root = panel
         }
         root.alpha = 0f
-        root.translationY = -dp(6).toFloat()
+        root.translationY = if (dropUp) dp(6).toFloat() else -dp(6).toFloat()
 
         popup = PopupWindow(
             root,
             width,
-            if (scrollable) maxHeight else ViewGroup.LayoutParams.WRAP_CONTENT,
+            if (scrollable) avail else ViewGroup.LayoutParams.WRAP_CONTENT,
             true
         ).apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)) // 外部点击可关闭
@@ -324,7 +351,15 @@ object CategoryPopup {
             centerOnAnchor -> (anchor.width - width) / 2
             else -> 0
         }
-        popup.showAsDropDown(anchor, dx, dp(4))
+        if (dropUp) {
+            // 向上弹：x 用锚点左缘 + dx（绝对坐标，并夹回屏幕内）；y = 锚点顶 - 面板高 - 4dp
+            val x = (anchorPos[0] + dx).coerceIn(dp(16), dm.widthPixels - width - dp(16))
+            val popupHeight = if (scrollable) avail else panelHeight
+            val y = anchorPos[1] - popupHeight - dp(4)
+            popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+        } else {
+            popup.showAsDropDown(anchor, dx, dp(4))
+        }
         root.animate().alpha(1f).translationY(0f).setDuration(130).start()
         return popup
     }
@@ -336,4 +371,10 @@ object CategoryPopup {
     fun settingItems(customCount: Int = 0): List<Item> =
         FilterCategory.values().map { Item(it.id, it.title, it.subtitle(customCount)) } +
             Item(SettingsStore.VALUE_LAST, "记忆上次", "上次所在分类")
+
+    /** 设置页「主题色」色板：每行带小色点（点色 = 当前深浅档下该档实际生效色） */
+    fun colorItems(c: Context): List<Item> =
+        LmTheme.THEME_PRESETS.map { p ->
+            Item(p.id, p.label, "", swatch = if (LmTheme.isDark(c)) p.dark else p.light)
+        }
 }

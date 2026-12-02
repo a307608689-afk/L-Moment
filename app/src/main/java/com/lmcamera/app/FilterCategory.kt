@@ -27,11 +27,14 @@ enum class FilterCategory(val id: String, val title: String,
     LM("lm", "L-色彩", "徕卡 Leica 相机色彩（M 系复刻）", listOf(
         ColorEngine.Style.M3,
         ColorEngine.Style.M9,
+        ColorEngine.Style.L_CLASSIC,
         ColorEngine.Style.M9P,
+        ColorEngine.Style.PERFECT_M9,
         ColorEngine.Style.M10R,
         ColorEngine.Style.LM9,
         ColorEngine.Style.LP9,
-        ColorEngine.Style.M9D
+        ColorEngine.Style.M9D,
+        ColorEngine.Style.L_Q3
     )),
 
     /** ARRI 电影调 */
@@ -103,6 +106,8 @@ enum class FilterCategory(val id: String, val title: String,
      * 街拍（纪实硬调重颗粒）/ Cross 2（品黄变体，宾得 CP 变体体系）。
      */
     R("ricoh", "R 色彩", "理光 Ricoh GR 系列色彩", listOf(
+        ColorEngine.Style.GR3,
+        ColorEngine.Style.GRBW,
         ColorEngine.Style.RPOS,
         ColorEngine.Style.RBLEACH,
         ColorEngine.Style.RCROSS,

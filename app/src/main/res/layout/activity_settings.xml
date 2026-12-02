@@ -5,15 +5,16 @@
   同一 Activity 内切换，返回键与 ← 钮走自管栈（三级 → 首屏 → 主界面）。
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/settingsRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#000000"
     android:orientation="vertical">
 
-    <!-- 顶栏：与主界面同几何（56dp / 17sp bold 居中标题），标题随页面切换 -->
+    <!-- 顶栏（Inkvol 口径：只留返回箭头，一级无标题；二级显示组名）：48dp 瘦身 -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="48dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="4dp"

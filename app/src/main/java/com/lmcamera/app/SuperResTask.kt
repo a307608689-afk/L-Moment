@@ -17,9 +17,22 @@ object SuperResTask {
 
     sealed class State {
         object Idle : State()
-        data class Running(val progress: Int) : State()
-        data class Done(val width: Int, val height: Int, val jpeg: ByteArray, val elapsedMs: Long) : State()
-        data class Failed(val message: String) : State()
+        /** perfect/fast 随状态带出：Activity 重建后回放 Running 时 UI 仍能显示正确的任务名 */
+        data class Running(val progress: Int, val perfect: Boolean = false,
+                           val fast: Boolean = false) : State()
+        /**
+         * 任务产物。**任务身份必须在状态里**——Activity 的 srStartedPerfect/srStartedBytes
+         * 在页面重建（退出后点通知回来、系统回收）后会归零，Done 回放时无法再判定
+         * 「这是完美档还是超分档」「结果属于哪张图」，曾导致完美成片被当成超分成片
+         * 塞进空界面并 selectCard(0)。
+         */
+        data class Done(val width: Int, val height: Int, val jpeg: ByteArray,
+                        val elapsedMs: Long, val savedName: String? = null,
+                        val perfect: Boolean = false,
+                        val style: ColorEngine.Style? = null,
+                        val inputSize: Int = 0,
+                        val inputHash: Int = 0) : State()
+        data class Failed(val message: String, val perfect: Boolean = false) : State()
     }
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -46,7 +59,7 @@ object SuperResTask {
     @Volatile
     var pendingFast: Boolean = false
 
-    /** true=「完美」档：OffLineM9 后段全量（不套色、不放大、不自动导出） */
+    /** true=「完美」档：OffLineM9 后段全量（不套色、不放大；PERFECT_M9 完成即自动保存） */
     @Volatile
     var pendingPerfect: Boolean = false
 
@@ -105,6 +118,37 @@ object SuperResTask {
     @Volatile
     var pendingExtras: AdjustOps.Extras = AdjustOps.Extras()
 
+    /** 完美 M9 自动保存（与 UI 解耦；命名口径与极致一瞬一致）。 */
+    private fun savePerfect(app: Context, sourceName: String?, jpeg: ByteArray,
+                            style: ColorEngine.Style): String? {
+        return try {
+            val now = System.currentTimeMillis()
+            val timeNow = !SettingsStore.exportTimeOriginal(app)
+            val takenAt = if (timeNow) now else ExifTimes.readTakenAtEpoch(jpeg) ?: now
+            val fmt = SettingsStore.exportNameFormat(app)
+            val deviceModel = ExportMark.resolveDeviceModel(jpeg, SettingsStore.deviceInfoModeCode(app))
+            val name = ExportNamer.buildName(
+                app, fmt,
+                styleTag = style.id,
+                takenAt = takenAt,
+                origName = sourceName,
+                deviceModel = deviceModel,
+                modeTag = "perfect"
+            )
+            val uri = ExportSave.save(app, jpeg, name, takenAt, timeNow)
+            if (uri == null) {
+                DiagLog.w("Perfect", "自动保存失败（权限/存储异常）")
+                null
+            } else {
+                DiagLog.i("Perfect", "已自动保存 $name")
+                name
+            }
+        } catch (t: Throwable) {
+            DiagLog.e("Perfect", "自动保存异常", t)
+            null
+        }
+    }
+
     fun addListener(l: (State) -> Unit) {
         listeners.add(l)
         l(state) // 立即回放当前态（Activity 重建/回前台恢复）
@@ -122,14 +166,22 @@ object SuperResTask {
     fun start(context: Context) {
         val bytes = pendingInput ?: return
         if (state is State.Running) return
-        setState(State.Running(0))
+        // 任务身份快照：Done 回放时 Activity 可能已重建，Activity 侧字段（srStartedPerfect 等）
+        // 不可信，归属判定一律以本快照为准
+        val runPerfect = pendingPerfect
+        val runStyle = pendingPerfectStyle
+        val runFast = pendingFast
+        val runDngUri = pendingPerfectDngUri
+        setState(State.Running(0, runPerfect, runFast))
         val app = context.applicationContext
         val t0 = android.os.SystemClock.elapsedRealtime()
         executor.execute {
             var hi: Bitmap? = null
+            val inputSize = bytes.size
+            val inputHash = bytes.contentHashCode()
             try {
-                // ---- 完美档：OffLineM9 后段全量（不套色、不放大、不自动导出）----
-                if (pendingPerfect) {
+                // ---- 完美档：OffLineM9 后段全量（不套色、不放大，PERFECT_M9 完成即自动保存）----
+                if (runPerfect) {
                     var pwork = bytes
                     val brL0 = pendingBrightLevel
                     val evL0 = pendingExposure
@@ -146,10 +198,10 @@ object SuperResTask {
                         pwork = Shadows.applyStackToJpeg(pwork, brL0, evL0, hlL0, shL0, blL0, saL0, coL0, glL0, pendingExtras)
                         DiagLog.i("Perfect", "亮度 ${brL0}/曝光 ${evL0}/高光 ${hlL0}/阴影 ${shL0}/黑色阶 ${blL0}/饱和度 ${saL0}/对比度 ${coL0}/柔光 ${glL0} 已烘焙 耗时 ${android.os.SystemClock.elapsedRealtime() - tL}ms")
                     }
-                    val style = pendingPerfectStyle ?: ColorEngine.Style.M9
+                    val style = runStyle ?: ColorEngine.Style.M9
                     val tP = android.os.SystemClock.elapsedRealtime()
                     // RAW 源：此处重读 DNG（不常驻内存），走 OffLineM9 完整管线；读失败自动回落后段
-                    val dng = pendingPerfectDngUri?.let { u ->
+                    val dng = runDngUri?.let { u ->
                         try {
                             app.contentResolver.openInputStream(u)?.use { it.readBytes() }
                         } catch (t: Throwable) {
@@ -158,14 +210,25 @@ object SuperResTask {
                         }
                     }
                     if (dng != null) DiagLog.i("Perfect", "完整管线输入 DNG ${dng.size / 1048576}MB")
-                    val out = ColorEngine.processPerfect(app, pwork, style, dng) { p -> setState(State.Running(p)) }
+                    val out = ColorEngine.processPerfect(app, pwork, style, dng,
+                        onProgress = { p -> setState(State.Running(p, perfect = true)) },
+                        cacheKey = runDngUri?.toString())
                         ?: throw IllegalStateException("完美档处理失败")
                     DiagLog.i("Perfect", "完美档输出 ${style.label} ${out.size}B 耗时 ${android.os.SystemClock.elapsedRealtime() - tP}ms")
-                    // 不落盘、不打徽章：完美档完成后由用户手动导出（导出时才打徽章/回嵌 HDR）
+                    // 完美 M9：完成即自动保存（与当前 UI 解耦，用户可继续导入其它图）
+                    val savedName = if (style == ColorEngine.Style.PERFECT_M9 ||
+                        style == ColorEngine.Style.L_CLASSIC ||
+                        style == ColorEngine.Style.GR3 ||
+                        style == ColorEngine.Style.GRBW ||
+                        style == ColorEngine.Style.L_Q3) {
+                        savePerfect(app, pendingSourceName, out, style)
+                    } else null
                     val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(out, 0, out.size, b)
                     setState(State.Done(b.outWidth, b.outHeight, out,
-                        android.os.SystemClock.elapsedRealtime() - t0))
+                        android.os.SystemClock.elapsedRealtime() - t0, savedName,
+                        perfect = true, style = style,
+                        inputSize = inputSize, inputHash = inputHash))
                     return@execute
                 }
 
@@ -198,7 +261,9 @@ object SuperResTask {
                     scaled
                 } else decoded
 
-                val result = SuperRes.upscale(app, input, pendingFast) { p -> setState(State.Running(p)) }
+                val result = SuperRes.upscale(app, input, runFast) { p ->
+                    setState(State.Running(p, fast = runFast))
+                }
                 input.recycle()
                 hi = result
 
@@ -258,7 +323,9 @@ object SuperResTask {
                     )
                 }
                 ExportSave.save(app, exported, name, takenAt, timeNow)
-                setState(State.Done(result.width, result.height, exported, android.os.SystemClock.elapsedRealtime() - t0))
+                setState(State.Done(result.width, result.height, exported,
+                    android.os.SystemClock.elapsedRealtime() - t0,
+                    perfect = false, inputSize = inputSize, inputHash = inputHash))
             } catch (e: Throwable) {
                 hi?.recycle()
                 DiagLog.e("SuperRes", "SR failed", e)
@@ -267,7 +334,8 @@ object SuperResTask {
                     e.printStackTrace(java.io.PrintWriter(sw))
                     java.io.File(app.cacheDir, "sr_error.txt").writeText(sw.toString())
                 } catch (_: Throwable) {}
-                setState(State.Failed(e.message?.takeLast(140) ?: (e.javaClass.simpleName + " 内存不足")))
+                setState(State.Failed(e.message?.takeLast(140) ?: (e.javaClass.simpleName + " 内存不足"),
+                    perfect = runPerfect))
             }
         }
     }

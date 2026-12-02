@@ -135,7 +135,7 @@ object PortraitFilm {
         env = e
         val bytes = context.assets.open(MODEL_ASSET).use { it.readBytes() }
         val opt = OrtSession.SessionOptions()
-        opt.setIntraOpNumThreads(4)
+        opt.setIntraOpNumThreads(OrtThreads.pick())
         session = e.createSession(bytes, opt)
         return session!!
     }
